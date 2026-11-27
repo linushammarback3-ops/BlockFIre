@@ -16,6 +16,7 @@ export const ACTIONS = [
   { id: 'right', label: 'Move right', group: 'Movement', def: ['KeyD'] },
   { id: 'jump', label: 'Jump', group: 'Movement', def: ['Space'] },
   { id: 'crouch', label: 'Crouch', group: 'Movement', def: ['ShiftLeft', 'KeyC'] },
+  { id: 'sprint', label: 'Tactical sprint', group: 'Movement', def: ['KeyF', 'AltLeft'] },
   { id: 'shoot', label: 'Fire', group: 'Combat', def: ['Mouse0'] },
   { id: 'aim', label: 'Aim down sights / scope', group: 'Combat', def: ['Mouse2'] },
   { id: 'reload', label: 'Reload', group: 'Combat', def: ['KeyR'] },

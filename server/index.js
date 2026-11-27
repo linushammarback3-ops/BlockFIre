@@ -329,6 +329,9 @@ function eliminate(killer, victim, weaponId, head) {
     const ap = players.get(assist.id);
     if (ap) ap.kills++;
   }
+  const assists = [...totals.values()]
+    .filter((a) => a.dmg > 0 && !(assist && a.id === assist.id))
+    .map((a) => ({ id: a.id, name: a.name, dmg: Math.round(a.dmg) }));
 
   if (killer !== victim) {
     killer.kills++;
@@ -349,7 +352,7 @@ function eliminate(killer, victim, weaponId, head) {
   }
   if (Math.random() < 0.35) spawnLoot({ kind: 'item', type: Math.random() < 0.5 ? 'shield25' : 'medkit' }, st.x, st.y, st.z, DROP_TTL_MS, null);
   victim.weapons = [null, null, null];
-  io.emit('kill', { killer: killer.id, victim: victim.id, kname: killer.name, vname: victim.name, w: weaponId, head, assist });
+  io.emit('kill', { killer: killer.id, victim: victim.id, kname: killer.name, vname: victim.name, w: weaponId, head, assist, assists });
   io.to(victim.id).emit('died', { by: killer.id, byName: killer.name, w: weaponId, respawnIn: RESPAWN_MS, x: st.x, y: st.y, z: st.z });
   io.emit('scores', scoreboard());
   if (killer !== victim) {

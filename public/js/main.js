@@ -66,7 +66,7 @@ const roundLive = () => round.phase === 'live';
 
 // ---------- Input & Settings ----------
 let jumpQueued = false, mouseHeld = false, fireQueuedAt = -1e9;
-let adsHeld = false, adsK = 0;
+let adsHeld = false, adsK = 0, sprintK = 0, lastInp = { fwd: 0, sprint: false };
 let scopeK = 0, scopeShown = false;
 const locked = () => TEST_MODE || document.pointerLockElement === renderer.domElement;
 
@@ -136,6 +136,7 @@ function readInput() {
     right: (input.isDown('right') ? 1 : 0) - (input.isDown('left') ? 1 : 0),
     jump,
     crouch: input.isDown('crouch'),
+    sprint: input.isDown('sprint') && !adsHeld && performance.now() >= nextFire,
     yaw,
   };
 }
@@ -274,15 +275,34 @@ socket.on('hurt', ({ dmg, hp: h, shield: s, from }) => {
   a.innerHTML = `<span style="transform:rotate(${-ang}rad)">−${dmg}</span>`;   // number stays upright while the arrow rotates
   $('dmgring').appendChild(a); setTimeout(() => a.remove(), 1700);
 });
-socket.on('kill', ({ killer, victim, kname, vname, w, head, assist }) => {
-  addKillFeed(kname, vname, w, head);
-  if (killer === myId || (assist && assist.id === myId)) {
-    const pop = document.createElement('div');
-    pop.className = 'kpop';
-    pop.textContent = killer === myId ? `ELIMINATED ${vname}` : `ASSIST COUNTS AS KILL (${assist.share}%)`;
-    $('killpopup').appendChild(pop);
-    setTimeout(() => pop.remove(), 2000);
-  }
+function addKillFeed(kname, vname, w, head, assist, mine) {
+  const feed = $('killfeed');
+  if (!feed) return;
+  const row = document.createElement('div');
+  if (mine) row.className = 'me';
+  const add = (tag, cls, text) => { const e = document.createElement(tag); if (cls) e.className = cls; e.textContent = text; row.appendChild(e); };
+  add('span', '', kname);
+  add('span', 'w', w ? (getStats(w)?.name || String(w)) : '');
+  if (head) add('span', 'hs', 'HS');
+  add('span', '', vname);
+  if (assist && assist.name) add('span', 'w', `+ ${assist.name}`);
+  feed.appendChild(row);
+  while (feed.children.length > 6) feed.firstChild.remove();
+  setTimeout(() => row.remove(), 5500);
+}
+function killPop(text) {
+  const pop = document.createElement('div');
+  pop.className = 'kpop';
+  pop.textContent = text;
+  $('killpopup').appendChild(pop);
+  setTimeout(() => pop.remove(), 2000);
+}
+socket.on('kill', ({ killer, victim, kname, vname, w, head, assist, assists }) => {
+  addKillFeed(kname, vname, w, head, assist, killer === myId || victim === myId);
+  if (killer === myId) killPop(`ELIMINATED ${vname}`);
+  if (assist && assist.id === myId) killPop(`ASSIST COUNTS AS KILL (${assist.share}%)`);
+  const mine = (assists || []).find((a) => a.id === myId);
+  if (mine) killPop(`KILL ASSIST (+${mine.dmg})`);
 });
 // --- loot (server-synced) ---
 socket.on('crateState', ({ id, open }) => {
@@ -736,7 +756,11 @@ function frame(now) {
     adsK += (((adsHeld && !dead) ? 1 : 0) - adsK) * (1 - Math.exp(-14 * dt));
     const wsel = inv[slot];
     scopeK += (((wsel && wstats(wsel).scope) ? adsK : 0) - scopeK) * (1 - Math.exp(-20 * dt));
-    const targetFov = wsel ? settings.fov + (wstats(wsel).adsFov - settings.fov) * adsK : settings.fov;
+    const tacMoving = !dead && me.grounded && Math.hypot(me.vx, me.vz) > C.RUN_SPEED * 1.05 &&
+      (me.sliding || (lastInp.sprint && lastInp.fwd > 0 && !me.crouch));
+    sprintK += ((tacMoving ? 1 : 0) - sprintK) * (1 - Math.exp(-8 * dt));
+    const baseFov = wsel ? settings.fov + (wstats(wsel).adsFov - settings.fov) * adsK : settings.fov;
+    const targetFov = baseFov + 5 * sprintK * (1 - adsK);
     if (Math.abs(camera.fov - targetFov) > 0.01) { camera.fov = targetFov; camera.updateProjectionMatrix(); }
 
     if (!dead) {
@@ -744,7 +768,8 @@ function frame(now) {
       acc += dt;
       while (acc >= C.TICK) {
         prev = { x: me.x, y: me.y, z: me.z };
-        stepPlayer(me, readInput(), C.TICK);
+        lastInp = readInput();
+        stepPlayer(me, lastInp, C.TICK);
         acc -= C.TICK;
         if (me.y < -30) socket.emit('unstuck');
       }
@@ -774,6 +799,7 @@ function frame(now) {
 
     // HUD
     speedEl.textContent = speed.toFixed(1);
+    $('sprint').textContent = Math.round(me.sprint * 100) + '%' + (me.sliding ? ' SLIDE' : '');
     $('hops').textContent = me.hops > 0 ? `BHOP ×${me.hops}` : '';
     const w = inv[slot];
     if (w) {

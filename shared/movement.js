@@ -21,12 +21,18 @@ export const C = {
   BHOP_BOOST: 1.03,    // small boost per successful bhop...
   SOFT_CAP: 16,        // ...until this speed; above it we bleed speed slowly
   JUMP_BUFFER: 0.11,   // grace window (s): a jump press this long BEFORE touchdown still counts
+  SPRINT_MULT: 1.35,
+  SPRINT_MAX: 1.8,
+  SPRINT_RECHARGE: 0.6,
+  SLIDE_BOOST: 1.15,
+  SLIDE_FRICTION: 1.8,
+  SLIDE_MIN_SPEED: 4.5,
 };
 
 export function createPlayerState(x = 0, y = 0, z = 0) {
   // jumpBuf: seconds left on a buffered jump press. groundTicks: consecutive ticks spent on the ground
   // (0 = we only just landed). hops: current successful-bhop streak (HUD feedback only).
-  return { x, y, z, vx: 0, vy: 0, vz: 0, grounded: false, crouch: false, jumpBuf: 0, groundTicks: 0, hops: 0 };
+  return { x, y, z, vx: 0, vy: 0, vz: 0, grounded: false, crouch: false, jumpBuf: 0, groundTicks: 0, hops: 0, sprint: 1.0, sliding: false };
 }
 
 function rampHeight(rp, x, z) {
@@ -76,6 +82,15 @@ function accelerate(p, wx, wz, wishSpeed, accel, cap, dt) {
 // key must NOT keep it true (the client is responsible for that). Each press is buffered for
 // C.JUMP_BUFFER seconds, so pressing slightly before touchdown still jumps on the first grounded tick.
 export function stepPlayer(p, inp, dt = C.TICK) {
+  if (inp.crouch && !p.crouch && p.grounded && !p.sliding) {
+    const sp0 = Math.hypot(p.vx, p.vz);
+    if (sp0 > C.RUN_SPEED * 1.05) {
+      p.sliding = true;
+      const k = Math.min(C.SOFT_CAP, sp0 * C.SLIDE_BOOST) / sp0;
+      p.vx *= k; p.vz *= k;
+    }
+  }
+  if (p.sliding && (!inp.crouch || !p.grounded || Math.hypot(p.vx, p.vz) < C.SLIDE_MIN_SPEED)) p.sliding = false;
   if (inp.crouch) p.crouch = true;
   else if (p.crouch && !blocked(p.x, p.z, p.y, C.STAND_H)) p.crouch = false;
   const h = p.crouch ? C.CROUCH_H : C.STAND_H;
@@ -86,7 +101,10 @@ export function stepPlayer(p, inp, dt = C.TICK) {
   let wz = -cy * inp.fwd - sy * inp.right;
   const wl = Math.hypot(wx, wz);
   if (wl > 0) { wx /= wl; wz /= wl; }
-  const wishSpeed = wl > 0 ? (p.crouch ? C.CROUCH_SPEED : C.RUN_SPEED) : 0;
+  const sprinting = !!inp.sprint && inp.fwd > 0 && p.grounded && !p.crouch && !p.sliding && p.sprint > 0.1;
+  if (sprinting) p.sprint = Math.max(0, p.sprint - dt / C.SPRINT_MAX);
+  else p.sprint = Math.min(1, p.sprint + C.SPRINT_RECHARGE * dt);
+  const wishSpeed = wl > 0 ? (p.crouch ? C.CROUCH_SPEED : C.RUN_SPEED * (sprinting ? C.SPRINT_MULT : 1)) : 0;
 
   if (inp.jump) p.jumpBuf = C.JUMP_BUFFER;            // discrete press -> (re)arm the grace window
 
@@ -113,7 +131,7 @@ export function stepPlayer(p, inp, dt = C.TICK) {
       p.hops = 0;
       const sp = Math.hypot(p.vx, p.vz);
       if (sp > 0) {
-        const ns = Math.max(0, sp - Math.max(sp, C.STOP_SPEED) * C.FRICTION * dt);
+        const ns = Math.max(0, sp - Math.max(sp, C.STOP_SPEED) * (p.sliding ? C.SLIDE_FRICTION : C.FRICTION) * dt);
         const k = ns / sp;
         p.vx *= k; p.vz *= k;
       }
@@ -152,6 +170,7 @@ export function stepPlayer(p, inp, dt = C.TICK) {
   } else {
     p.y = ny; p.grounded = false;
   }
+  if (!p.grounded) p.sliding = false;
   p.jumpBuf = Math.max(0, p.jumpBuf - dt);              // grace window runs down every tick
   return p;
 }
