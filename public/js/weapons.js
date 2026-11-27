@@ -1,0 +1,421 @@
+// Procedural high-detail weapon meshes + animation rig + combat FX (tracers, sparks, decals, shells, flash lights).
+// Model convention: local origin = right-hand grip, barrel points -Z, up = +Y, right side = +X.
+import * as THREE from 'three';
+import { surfaceHeight } from '/shared/movement.js';
+
+const std = (color, metal = 0.6, rough = 0.42, extra = {}) => new THREE.MeshStandardMaterial({ color, metalness: metal, roughness: rough, ...extra });
+const MAT = {
+  gun: std('#2c3038', 0.7, 0.38), steel: std('#5a606b', 0.8, 0.3), dark: std('#15171b', 0.5, 0.6),
+  poly: std('#24272c', 0.1, 0.7), wood: std('#7a4a26', 0.05, 0.75), brass: std('#d2a63a', 0.9, 0.3),
+  shell: std('#b3261e', 0.1, 0.6), glass: new THREE.MeshStandardMaterial({ color: '#6fd0ff', transparent: true, opacity: 0.35, metalness: 0.2, roughness: 0.05 }),
+  dot: new THREE.MeshBasicMaterial({ color: '#ff3030' }),
+};
+
+function B(parent, w, h, d, mat, x = 0, y = 0, z = 0, rx = 0) {
+  const m = new THREE.Mesh(new THREE.BoxGeometry(w, h, d), mat);
+  m.position.set(x, y, z); m.rotation.x = rx; m.castShadow = true;
+  parent.add(m); return m;
+}
+function Cyl(parent, r, len, mat, x = 0, y = 0, z = 0) { // cylinder along Z
+  const m = new THREE.Mesh(new THREE.CylinderGeometry(r, r, len, 12), mat);
+  m.rotation.x = Math.PI / 2; m.position.set(x, y, z); m.castShadow = true;
+  parent.add(m); return m;
+}
+const grp = (parent, x = 0, y = 0, z = 0) => { const g = new THREE.Group(); g.position.set(x, y, z); parent.add(g); return g; };
+
+function flashSprite() {
+  const cv = document.createElement('canvas'); cv.width = cv.height = 64;
+  const g = cv.getContext('2d'), c = 32;
+  const grad = g.createRadialGradient(c, c, 0, c, c, 30);
+  grad.addColorStop(0, 'rgba(255,255,235,1)'); grad.addColorStop(0.3, 'rgba(255,200,90,.9)'); grad.addColorStop(1, 'rgba(255,120,0,0)');
+  g.fillStyle = grad; g.fillRect(0, 0, 64, 64);
+  g.fillStyle = 'rgba(255,230,150,.9)';
+  for (let i = 0; i < 6; i++) { g.save(); g.translate(c, c); g.rotate(i * Math.PI / 3); g.fillRect(-1.5, 0, 3, 30); g.restore(); }
+  const sp = new THREE.Sprite(new THREE.SpriteMaterial({ map: new THREE.CanvasTexture(cv), blending: THREE.AdditiveBlending, depthWrite: false, transparent: true }));
+  sp.visible = false;
+  return sp;
+}
+
+// ---------------------------------------------------------------- models
+function buildPistol() {
+  const g = new THREE.Group(), trim = std('#ffffff', 0.3, 0.4, { emissive: '#ffffff', emissiveIntensity: 0.55 });
+  B(g, 0.06, 0.05, 0.3, MAT.poly, 0, 0.02, -0.1);                       // frame
+  const slide = grp(g, 0, 0.075, -0.1);
+  B(slide, 0.066, 0.07, 0.34, MAT.steel);                                 // slide
+  B(slide, 0.068, 0.012, 0.2, trim, 0, 0.012, -0.02);                     // rarity trim stripe
+  for (let i = 0; i < 4; i++) B(slide, 0.07, 0.05, 0.008, MAT.dark, 0, 0, 0.1 + i * 0.02); // rear serrations
+  B(slide, 0.014, 0.02, 0.02, MAT.dark, 0, 0.045, -0.15);                 // front sight
+  B(slide, 0.03, 0.018, 0.02, MAT.dark, 0, 0.044, 0.15);                  // rear sight
+  B(slide, 0.004, 0.03, 0.06, MAT.dark, 0.034, 0.005, -0.02);             // ejection port
+  Cyl(g, 0.017, 0.05, MAT.dark, 0, 0.075, -0.285);                        // barrel tip
+  B(g, 0.058, 0.15, 0.08, MAT.poly, 0, -0.07, 0.06, 0.2);                 // grip
+  B(g, 0.012, 0.012, 0.09, MAT.poly, 0, -0.02, -0.06);                    // trigger guard (bottom)
+  B(g, 0.012, 0.035, 0.012, MAT.poly, 0, -0.012, -0.105);                 // trigger guard (front)
+  B(g, 0.01, 0.03, 0.012, MAT.dark, 0, 0.0, -0.025);                      // trigger
+  const mag = grp(g, 0, -0.115, 0.075);
+  B(mag, 0.05, 0.1, 0.07, MAT.dark, 0, 0, 0); B(mag, 0.054, 0.014, 0.075, MAT.steel, 0, -0.055, 0);
+  const muzzle = grp(g, 0, 0.075, -0.315), eject = grp(g, 0.04, 0.08, -0.05);
+  return { group: g, muzzle, eject, mag, slide, slideTravel: 0.06, trim: [trim], ejectType: 'small', ejectOnFire: true };
+}
+
+function buildAR() {
+  const g = new THREE.Group(), trim = std('#ffffff', 0.3, 0.4, { emissive: '#ffffff', emissiveIntensity: 0.55 });
+  B(g, 0.07, 0.085, 0.36, MAT.gun, 0, 0, -0.07);                          // lower receiver
+  B(g, 0.06, 0.14, 0.07, MAT.poly, 0, -0.095, 0.03, 0.3);                 // pistol grip
+  B(g, 0.014, 0.012, 0.1, MAT.poly, 0, -0.048, -0.1);                     // trigger guard
+  B(g, 0.01, 0.03, 0.012, MAT.dark, 0, -0.03, -0.075);                    // trigger
+  B(g, 0.062, 0.04, 0.09, MAT.dark, 0, -0.06, -0.14);                     // magwell
+  B(g, 0.076, 0.082, 0.44, MAT.gun, 0, 0.082, -0.12);                     // upper receiver
+  B(g, 0.077, 0.012, 0.3, trim, 0, 0.1, -0.1);                            // rarity trim line
+  B(g, 0.004, 0.035, 0.08, MAT.dark, 0.039, 0.085, -0.06);                // ejection port
+  const rail = grp(g, 0, 0.13, -0.3);
+  B(rail, 0.036, 0.012, 0.7, MAT.steel);
+  for (let i = 0; i < 9; i++) B(rail, 0.04, 0.01, 0.014, MAT.dark, 0, 0.002, -0.3 + i * 0.075 + 0.2);
+  B(g, 0.088, 0.088, 0.46, MAT.poly, 0, 0.04, -0.6);                      // handguard
+  for (let i = 0; i < 4; i++) for (const s of [-1, 1]) B(g, 0.004, 0.03, 0.05, MAT.dark, s * 0.045, 0.04, -0.46 - i * 0.1); // vents
+  B(g, 0.036, 0.095, 0.036, MAT.poly, 0, -0.04, -0.66);                   // foregrip
+  Cyl(g, 0.014, 0.3, MAT.steel, 0, 0.045, -0.98);                         // barrel
+  B(g, 0.03, 0.05, 0.04, MAT.dark, 0, 0.07, -0.88);                       // gas block
+  B(g, 0.01, 0.06, 0.012, MAT.dark, 0, 0.115, -0.88);                     // front sight post
+  Cyl(g, 0.026, 0.09, MAT.dark, 0, 0.045, -1.14);                         // muzzle brake
+  Cyl(g, 0.03, 0.012, MAT.steel, 0, 0.045, -1.1);
+  Cyl(g, 0.021, 0.26, MAT.steel, 0, 0.04, 0.3);                           // buffer tube
+  B(g, 0.056, 0.13, 0.2, MAT.poly, 0, 0.0, 0.42);                         // stock
+  B(g, 0.062, 0.14, 0.03, MAT.dark, 0, 0.0, 0.535);                       // butt pad
+  // holo sight
+  const op = grp(g, 0, 0.17, -0.12);
+  B(op, 0.05, 0.012, 0.13, MAT.dark, 0, -0.03, 0); B(op, 0.012, 0.06, 0.11, MAT.dark, -0.025, 0, 0); B(op, 0.012, 0.06, 0.11, MAT.dark, 0.025, 0, 0);
+  B(op, 0.045, 0.05, 0.004, MAT.glass, 0, 0, -0.04); B(op, 0.006, 0.006, 0.004, MAT.dot, 0, 0, -0.042);
+  const bolt = grp(g, 0.034, 0.085, -0.04);                               // visible bolt carrier in port
+  B(bolt, 0.012, 0.025, 0.06, MAT.brass);
+  B(g, 0.04, 0.02, 0.03, MAT.dark, 0, 0.132, 0.12);                       // charging handle
+  const mag = grp(g, 0, -0.14, -0.14);
+  B(mag, 0.05, 0.11, 0.085, MAT.dark, 0, 0.03, 0); B(mag, 0.05, 0.1, 0.085, MAT.dark, 0, -0.07, 0.014, -0.12);
+  B(mag, 0.052, 0.012, 0.09, trim, 0, -0.01, 0);
+  const muzzle = grp(g, 0, 0.045, -1.2), eject = grp(g, 0.045, 0.085, -0.04);
+  return { group: g, muzzle, eject, mag, slide: bolt, slideTravel: 0.07, trim: [trim], ejectType: 'small', ejectOnFire: true };
+}
+
+function buildShotgun() {
+  const g = new THREE.Group(), trim = std('#ffffff', 0.3, 0.4, { emissive: '#ffffff', emissiveIntensity: 0.55 });
+  B(g, 0.072, 0.1, 0.32, MAT.gun, 0, 0.02, -0.06);                        // receiver
+  B(g, 0.074, 0.012, 0.2, trim, 0, 0.06, -0.06);                          // rarity trim
+  B(g, 0.004, 0.035, 0.09, MAT.dark, 0.037, 0.035, -0.12);                // ejection port
+  B(g, 0.05, 0.01, 0.09, MAT.dark, 0, -0.032, -0.1);                      // loading port
+  Cyl(g, 0.03, 0.82, MAT.gun, 0, 0.065, -0.6);                            // barrel
+  B(g, 0.016, 0.01, 0.74, MAT.steel, 0, 0.1, -0.6);                       // vent rib
+  Cyl(g, 0.024, 0.62, MAT.steel, 0, 0.0, -0.55);                          // magazine tube
+  Cyl(g, 0.029, 0.03, MAT.dark, 0, 0.0, -0.87);                           // tube cap
+  const bead = new THREE.Mesh(new THREE.SphereGeometry(0.011, 8, 8), MAT.brass); bead.position.set(0, 0.108, -0.99); g.add(bead);
+  const pump = grp(g, 0, -0.012, -0.5);                                   // sliding forend
+  B(pump, 0.082, 0.07, 0.24, MAT.wood);
+  for (let i = 0; i < 5; i++) B(pump, 0.086, 0.05, 0.008, MAT.dark, 0, 0, -0.08 + i * 0.04);
+  B(g, 0.05, 0.1, 0.12, MAT.wood, 0, 0.0, 0.17);                          // wrist
+  B(g, 0.056, 0.13, 0.38, MAT.wood, 0, -0.035, 0.4);                      // stock
+  B(g, 0.062, 0.15, 0.03, MAT.dark, 0, -0.035, 0.6);                      // butt pad
+  B(g, 0.012, 0.012, 0.1, MAT.poly, 0, -0.045, -0.02);                    // trigger guard
+  B(g, 0.01, 0.03, 0.012, MAT.dark, 0, -0.025, -0.02);                    // trigger
+  const shell = grp(g, 0, -0.09, -0.1); Cyl(shell, 0.012, 0.06, MAT.shell); Cyl(shell, 0.0125, 0.012, MAT.brass, 0, 0, 0.026); shell.visible = false;
+  const muzzle = grp(g, 0, 0.065, -1.03), eject = grp(g, 0.04, 0.04, -0.1);
+  return { group: g, muzzle, eject, mag: null, pump, pumpTravel: 0.14, shellProp: shell, trim: [trim], ejectType: 'shell', ejectOnFire: false };
+}
+
+// Phase 4: compact SMG. Short shroud + stubby barrel, vertical foregrip, folding wire stock, long straight mag, mini red-dot.
+// Muzzle sits ~0.72 m ahead of the grip (AR is 1.2) -> well inside the shared 3.2 m shot-origin limit.
+function buildSMG() {
+  const g = new THREE.Group(), trim = std('#ffffff', 0.3, 0.4, { emissive: '#ffffff', emissiveIntensity: 0.55 });
+  B(g, 0.07, 0.1, 0.4, MAT.gun, 0, 0.02, -0.12);                          // receiver
+  B(g, 0.072, 0.012, 0.26, trim, 0, 0.076, -0.12);                        // rarity trim line
+  B(g, 0.004, 0.035, 0.08, MAT.dark, 0.036, 0.03, -0.1);                  // ejection port
+  B(g, 0.056, 0.13, 0.065, MAT.poly, 0, -0.095, 0.04, 0.28);              // pistol grip
+  B(g, 0.012, 0.012, 0.09, MAT.poly, 0, -0.048, -0.1);                    // trigger guard
+  B(g, 0.01, 0.03, 0.012, MAT.dark, 0, -0.03, -0.075);                    // trigger
+  B(g, 0.085, 0.085, 0.2, MAT.poly, 0, 0.03, -0.42);                      // vented shroud
+  for (let i = 0; i < 3; i++) for (const sx of [-1, 1]) B(g, 0.004, 0.04, 0.03, MAT.dark, sx * 0.043, 0.03, -0.36 - i * 0.06);   // shroud vents
+  Cyl(g, 0.017, 0.14, MAT.steel, 0, 0.03, -0.59);                         // barrel
+  Cyl(g, 0.025, 0.07, MAT.dark, 0, 0.03, -0.66);                          // compact muzzle device
+  B(g, 0.03, 0.085, 0.034, MAT.poly, 0, -0.035, -0.45);                   // vertical foregrip
+  B(g, 0.036, 0.012, 0.3, MAT.steel, 0, 0.083, -0.1);                     // top rail
+  const op = grp(g, 0, 0.125, -0.12);                                     // mini red-dot
+  B(op, 0.04, 0.01, 0.07, MAT.dark, 0, -0.03, 0); B(op, 0.01, 0.045, 0.06, MAT.dark, -0.02, -0.008, 0); B(op, 0.01, 0.045, 0.06, MAT.dark, 0.02, -0.008, 0);
+  B(op, 0.034, 0.04, 0.004, MAT.glass, 0, -0.005, -0.03); B(op, 0.005, 0.005, 0.004, MAT.dot, 0, -0.005, -0.032);
+  B(g, 0.02, 0.014, 0.014, MAT.steel, 0, 0.0, 0.17);          // stock hinge
+  for (const sx of [-1, 1]) B(g, 0.008, 0.008, 0.22, MAT.steel, sx * 0.02, -0.01, 0.28);   // folding wire stock rails
+  B(g, 0.05, 0.1, 0.02, MAT.dark, 0, -0.01, 0.395);                       // stock butt
+  const bolt = grp(g, 0.034, 0.03, -0.06); B(bolt, 0.012, 0.025, 0.05, MAT.brass);          // bolt visible in port
+  const mag = grp(g, 0, -0.14, -0.1);                                     // long straight magazine
+  B(mag, 0.046, 0.2, 0.06, MAT.dark, 0, 0, 0); B(mag, 0.05, 0.012, 0.065, MAT.steel, 0, -0.106, 0); B(mag, 0.05, 0.012, 0.064, trim, 0, 0.0, 0);
+  const muzzle = grp(g, 0, 0.03, -0.72), eject = grp(g, 0.042, 0.035, -0.08);
+  return { group: g, muzzle, eject, mag, slide: bolt, slideTravel: 0.05, trim: [trim], ejectType: 'small', ejectOnFire: true };
+}
+
+// Phase 4: marksman rifle. Long fluted barrel + brake, scope with turrets, thumbhole-style stock with cheek riser, folded bipod,
+// side bolt handle (the `pump` group is reused as the bolt: it cycles back ~0.2 s after each shot), detachable box mag.
+// Muzzle ~1.42 m ahead of the grip (x1.3 mount scale + 0.66 offset ~= 2.5 m from the eye < 3.2 m shot-origin limit).
+function buildSniper() {
+  const g = new THREE.Group(), trim = std('#ffffff', 0.3, 0.4, { emissive: '#ffffff', emissiveIntensity: 0.55 });
+  B(g, 0.07, 0.1, 0.52, MAT.gun, 0, 0.02, -0.1);                          // receiver
+  B(g, 0.072, 0.012, 0.34, trim, 0, 0.076, -0.1);                         // rarity trim line
+  B(g, 0.004, 0.04, 0.1, MAT.dark, 0.036, 0.03, -0.08);                   // ejection port
+  B(g, 0.056, 0.14, 0.07, MAT.poly, 0, -0.1, 0.04, 0.3);                  // pistol grip
+  B(g, 0.012, 0.012, 0.11, MAT.poly, 0, -0.05, -0.1);                     // trigger guard
+  B(g, 0.01, 0.03, 0.012, MAT.dark, 0, -0.03, -0.075);                    // trigger
+  B(g, 0.074, 0.08, 0.34, MAT.poly, 0, 0.0, -0.56);                       // forend
+  for (let i = 0; i < 3; i++) for (const sx of [-1, 1]) B(g, 0.004, 0.03, 0.04, MAT.dark, sx * 0.038, 0.0, -0.46 - i * 0.09);   // forend slots
+  Cyl(g, 0.02, 0.62, MAT.steel, 0, 0.03, -1.05);                          // long heavy barrel
+  for (let i = 0; i < 4; i++) Cyl(g, 0.0225, 0.02, MAT.dark, 0, 0.03, -0.85 - i * 0.1);   // fluting rings
+  Cyl(g, 0.032, 0.11, MAT.dark, 0, 0.03, -1.37);                          // muzzle brake
+  for (let i = 0; i < 2; i++) B(g, 0.072, 0.012, 0.014, MAT.steel, 0, 0.03, -1.34 - i * 0.045);   // brake ports
+  for (const sx of [-1, 1]) B(g, 0.01, 0.1, 0.012, MAT.steel, sx * 0.028, -0.07, -0.74, sx * 0.0);   // folded bipod legs (rest under the forend)
+  B(g, 0.05, 0.016, 0.09, MAT.dark, 0, -0.045, -0.74);                    // bipod mount
+  // scope
+  const sc = grp(g, 0, 0.145, -0.12);
+  Cyl(sc, 0.032, 0.46, MAT.dark);                                         // main tube
+  Cyl(sc, 0.046, 0.1, MAT.dark, 0, 0, -0.27);                             // objective bell
+  Cyl(sc, 0.04, 0.08, MAT.dark, 0, 0, 0.25);                              // eyepiece
+  const lens = Cyl(sc, 0.04, 0.004, MAT.glass, 0, 0, -0.322); lens.name = 'lens';
+  B(sc, 0.026, 0.03, 0.04, MAT.steel, 0, 0.045, -0.02);                   // elevation turret
+  B(sc, 0.03, 0.026, 0.04, MAT.steel, 0.045, 0, -0.02);                   // windage turret
+  for (const z of [-0.12, 0.1]) B(g, 0.03, 0.05, 0.05, MAT.steel, 0, 0.095, z + 0.0);   // scope rings / mounts (relative to g)
+  // stock: cheek riser + butt, thumbhole cut-out suggested by two struts
+  B(g, 0.052, 0.12, 0.34, MAT.poly, 0, -0.01, 0.4);                       // stock body
+  B(g, 0.05, 0.05, 0.22, MAT.poly, 0, 0.065, 0.46);                       // cheek riser
+  B(g, 0.06, 0.15, 0.03, MAT.dark, 0, -0.01, 0.585);                      // recoil pad
+  B(g, 0.02, 0.09, 0.02, MAT.poly, 0, -0.1, 0.3);                         // under-stock strut
+  // bolt handle (reused as `pump`): arm out to the right + round knob
+  const bolt = grp(g, 0.03, 0.045, 0.04);
+  B(bolt, 0.012, 0.012, 0.06, MAT.steel, 0, 0, 0); B(bolt, 0.06, 0.012, 0.012, MAT.steel, 0.036, 0, 0.02);
+  const knob = new THREE.Mesh(new THREE.SphereGeometry(0.02, 8, 8), MAT.dark); knob.position.set(0.07, -0.012, 0.02); bolt.add(knob);
+  const mag = grp(g, 0, -0.1, -0.12);                                     // box magazine
+  B(mag, 0.05, 0.12, 0.09, MAT.dark, 0, 0, 0); B(mag, 0.054, 0.012, 0.094, MAT.steel, 0, -0.066, 0); B(mag, 0.054, 0.012, 0.094, trim, 0, -0.01, 0);
+  const muzzle = grp(g, 0, 0.03, -1.43), eject = grp(g, 0.045, 0.05, -0.05);
+  return { group: g, muzzle, eject, mag, pump: bolt, pumpTravel: 0.09, trim: [trim], ejectType: 'rifle', ejectOnFire: false };
+}
+
+export const BUILDERS = { pistol: buildPistol, ar: buildAR, shotgun: buildShotgun, smg: buildSMG, sniper: buildSniper };
+const FLASH_SCALE = { pistol: 0.4, ar: 0.55, shotgun: 0.75, smg: 0.42, sniper: 0.85 };
+const ease = (x) => x * x * (3 - 2 * x);
+
+// ---------------------------------------------------------------- animation rig
+export class WeaponRig {
+  constructor(id, fx) {
+    this.id = id; this.fx = fx;
+    Object.assign(this, BUILDERS[id]());
+    this.flash = flashSprite(); this.flash.scale.setScalar(FLASH_SCALE[id] ?? 0.4);
+    this.muzzle.add(this.flash);
+    this.magBase = this.mag ? this.mag.position.clone() : null;
+    this.slideBase = this.slide ? this.slide.position.z : 0;
+    this.pumpBase = this.pump ? this.pump.position.z : 0;
+    this.kick = 0; this.slideK = 0; this.flashT = 0;
+    this.pumpT = -1; this.reloadT = -1; this.reloadDur = 1; this.drawT = 1; this.drawDur = 0.3; this.magDropped = false;
+    this.flashColor = '#ffb347';
+  }
+  setRarityColor(hex) { for (const m of this.trim) { m.color.set(hex); m.emissive.set(hex); } }
+  fire() {
+    this.kick = 1; this.slideK = 1; this.flashT = 0.05;
+    this.flash.visible = true; this.flash.material.rotation = Math.random() * 6.28;
+    this.flash.scale.setScalar((FLASH_SCALE[this.id] ?? 0.4) * (0.8 + Math.random() * 0.5));
+    this.fx.flashLight(this.muzzle, this.flashColor);
+    if (this.ejectOnFire) this.fx.ejectShell(this.eject, this.ejectType);
+    if (this.pump) this.pumpT = -0.22;                                    // pump cycles shortly after the shot
+  }
+  reload(dur) { this.reloadT = 0; this.reloadDur = dur; this.magDropped = false; this.pumpT = -1; }
+  cancelReload() {
+    this.reloadT = -1;
+    if (this.mag) { this.mag.visible = true; this.mag.position.copy(this.magBase); }
+    if (this.shellProp) this.shellProp.visible = false;
+  }
+  draw(dur) { this.drawT = 0; this.drawDur = Math.max(0.1, dur); this.cancelReload(); }
+  update(dt) {
+    const g = this.group;
+    this.kick *= Math.exp(-13 * dt); this.slideK *= Math.exp(-24 * dt);
+    if (this.flashT > 0) { this.flashT -= dt; if (this.flashT <= 0) this.flash.visible = false; }
+    let tiltX = 0, tiltZ = 0, offY = 0;
+
+    if (this.drawT < 1) { this.drawT = Math.min(1, this.drawT + dt / this.drawDur); const k = 1 - ease(this.drawT); tiltX -= 0.9 * k; offY -= 0.12 * k; }
+
+    if (this.slide) this.slide.position.z = this.slideBase + this.slideK * this.slideTravel;
+
+    if (this.pump && this.pumpT > -1) {
+      const was = this.pumpT; this.pumpT += dt;
+      const t = this.pumpT; let o = 0;
+      if (t > 0 && t < 0.4) o = t < 0.17 ? t / 0.17 : 1 - (t - 0.17) / 0.23;
+      this.pump.position.z = this.pumpBase + o * this.pumpTravel;
+      if (was < 0.17 && t >= 0.17) this.fx.ejectShell(this.eject, this.ejectType === 'rifle' ? 'rifle' : 'shell');
+      if (t >= 0.4) { this.pumpT = -1; this.pump.position.z = this.pumpBase; }
+    }
+
+    if (this.reloadT >= 0) {
+      this.reloadT += dt;
+      const t = Math.min(1, this.reloadT / this.reloadDur);
+      if (this.mag) {
+        const tilt = t < 0.15 ? ease(t / 0.15) : t > 0.85 ? ease((1 - t) / 0.15) : 1;
+        tiltX += 0.3 * tilt; tiltZ -= 0.4 * tilt;
+        if (t < 0.15) this.mag.position.y = this.magBase.y - 0.06 * (t / 0.15);
+        else if (t < 0.55) {
+          if (!this.magDropped) { this.magDropped = true; this.fx.dropMag(this.mag); this.mag.visible = false; }
+        } else if (t < 0.8) {
+          this.mag.visible = true;
+          this.mag.position.set(this.magBase.x, this.magBase.y - 0.28 * (1 - ease((t - 0.55) / 0.25)), this.magBase.z);
+        } else this.mag.position.copy(this.magBase);
+      } else if (this.shellProp) {
+        tiltX += 0.35; tiltZ -= 0.5;
+        const ph = (this.reloadT % 0.38) / 0.38;
+        this.shellProp.visible = true;
+        this.shellProp.position.set(0, -0.2 + 0.17 * ease(Math.min(1, ph * 1.4)), -0.1);
+      }
+      if (this.reloadT >= this.reloadDur) this.cancelReload();
+    }
+
+    g.position.set(0, offY, this.kick * 0.055);
+    g.rotation.set(this.kick * 0.1 + tiltX, 0, tiltZ);
+  }
+}
+
+// ---------------------------------------------------------------- FX
+class Particles {
+  constructor(scene, color, size, cap, gravity) {
+    this.cap = cap; this.g = gravity; this.i = 0;
+    this.pos = new Float32Array(cap * 3).fill(-9999); this.vel = new Float32Array(cap * 3); this.life = new Float32Array(cap);
+    const geo = new THREE.BufferGeometry(); geo.setAttribute('position', new THREE.BufferAttribute(this.pos, 3));
+    this.pts = new THREE.Points(geo, new THREE.PointsMaterial({ color, size, blending: THREE.AdditiveBlending, transparent: true, depthWrite: false }));
+    this.pts.frustumCulled = false; scene.add(this.pts);
+  }
+  emit(p, n, count, speed, life = 0.35) {
+    for (let k = 0; k < count; k++) {
+      const i = this.i; this.i = (this.i + 1) % this.cap;
+      this.pos.set([p.x, p.y, p.z], i * 3);
+      this.vel.set([(n.x + (Math.random() - 0.5) * 1.4) * speed * Math.random(), (n.y + (Math.random() - 0.3) * 1.2) * speed * Math.random(), (n.z + (Math.random() - 0.5) * 1.4) * speed * Math.random()], i * 3);
+      this.life[i] = life * (0.5 + Math.random() * 0.5);
+    }
+  }
+  update(dt) {
+    for (let i = 0; i < this.cap; i++) {
+      if (this.life[i] <= 0) continue;
+      this.life[i] -= dt;
+      if (this.life[i] <= 0) { this.pos[i * 3 + 1] = -9999; continue; }
+      this.vel[i * 3 + 1] -= this.g * dt;
+      for (let a = 0; a < 3; a++) this.pos[i * 3 + a] += this.vel[i * 3 + a] * dt;
+    }
+    this.pts.geometry.attributes.position.needsUpdate = true;
+  }
+}
+
+// Shared shell geometries (the SMG ejects ~16 casings/s: never allocate a geometry per shot).
+const SHELL_GEO = {
+  shell: new THREE.CylinderGeometry(0.016, 0.016, 0.07, 8),
+  small: new THREE.CylinderGeometry(0.007, 0.007, 0.035, 6),
+  rifle: new THREE.CylinderGeometry(0.011, 0.011, 0.06, 6),
+};
+const _v = new THREE.Vector3(), _q = new THREE.Quaternion(), _p = new THREE.Vector3(), _z = new THREE.Vector3(0, 0, 1);
+
+export class FX {
+  constructor(scene) {
+    this.scene = scene;
+    // Light pool is fixed-size (never added/removed at runtime) so materials never recompile.
+    this.lights = Array.from({ length: 3 }, () => { const l = new THREE.PointLight('#ffb347', 0, 14, 2); scene.add(l); return { l, t: 0 }; });
+    this.lightI = 0;
+    this.tracers = Array.from({ length: 48 }, () => {
+      const m = new THREE.Mesh(new THREE.BoxGeometry(1, 1, 1), new THREE.MeshBasicMaterial({ color: '#fff', transparent: true, blending: THREE.AdditiveBlending, depthWrite: false }));
+      m.visible = false; m.frustumCulled = false; scene.add(m); return { m, on: false };
+    });
+    this.tI = 0;
+    this.sparks = new Particles(scene, '#ffc060', 0.13, 300, 14);
+    this.blood = new Particles(scene, '#ff4a3a', 0.16, 200, 9);
+    this.decals = Array.from({ length: 48 }, () => {
+      const m = new THREE.Mesh(new THREE.CircleGeometry(0.07, 8), new THREE.MeshBasicMaterial({ color: '#0c0c0c', transparent: true, opacity: 0.85, depthWrite: false, polygonOffset: true, polygonOffsetFactor: -4 }));
+      m.visible = false; scene.add(m); return { m, life: 0 };
+    });
+    this.dI = 0;
+    this.debris = []; this.drops = [];
+  }
+
+  flashLight(obj, color) {
+    const s = this.lights[this.lightI]; this.lightI = (this.lightI + 1) % this.lights.length;
+    obj.getWorldPosition(_p); s.l.position.copy(_p); s.l.color.set(color); s.l.intensity = 6; s.t = 0.06;
+  }
+
+  tracer(from, to, color = '#ffe08a', speed = 420, thick = 0.028) {
+    const t = this.tracers[this.tI]; this.tI = (this.tI + 1) % this.tracers.length;
+    t.from = from.clone(); t.to = to.clone(); t.dist = from.distanceTo(to); t.age = 0; t.speed = speed;
+    t.len = Math.min(9, Math.max(1.5, t.dist * 0.25)); t.thick = thick; t.on = true;
+    t.m.material.color.set(color); t.m.visible = t.dist > 0.2;
+  }
+
+  impact(p, n, kind) {
+    const nn = _v.set(n[0], n[1], n[2]).clone();
+    if (kind === 'player') { this.blood.emit(p, nn, 10, 4, 0.4); return; }
+    this.sparks.emit(p, nn, 9, 6, 0.3);
+    const d = this.decals[this.dI]; this.dI = (this.dI + 1) % this.decals.length;
+    d.m.position.copy(p).addScaledVector(nn, 0.012);
+    _q.setFromUnitVectors(_z, nn); d.m.quaternion.copy(_q);
+    d.m.visible = true; d.life = 25; d.m.material.opacity = 0.85;
+  }
+
+  _debris(mesh, pos, vel, life) {
+    mesh.position.copy(pos); this.scene.add(mesh);
+    this.debris.push({ mesh, vel, av: new THREE.Vector3((Math.random() - 0.5) * 14, (Math.random() - 0.5) * 14, (Math.random() - 0.5) * 14), life, rest: false });
+    if (this.debris.length > 60) { const o = this.debris.shift(); this.scene.remove(o.mesh); }
+  }
+  ejectShell(obj, type) {
+    obj.getWorldPosition(_p); obj.getWorldQuaternion(_q);
+    const v = new THREE.Vector3(1.2 + Math.random(), 1.4 + Math.random() * 1.2, 0.4 + Math.random() * 0.6).applyQuaternion(_q);
+    const m = new THREE.Mesh(SHELL_GEO[type] || SHELL_GEO.small, type === 'shell' ? MAT.shell : MAT.brass);
+    this._debris(m, _p, v, 4);
+  }
+  dropMag(magObj) {   // detaches a copy of the mag and lets it fall
+    magObj.updateWorldMatrix(true, false);
+    const c = magObj.clone(true);
+    magObj.matrixWorld.decompose(c.position, c.quaternion, c.scale);
+    c.traverse((o) => { o.castShadow = true; });
+    const v = new THREE.Vector3(0.2, -0.5, 0.3).applyQuaternion(c.quaternion);
+    this._debris(c, c.position.clone(), v, 8);
+  }
+  addDrop(rig, x, y, z, color) {
+    rig.group.position.set(x, y + 0.25, z); rig.group.rotation.set(0, Math.random() * 6, Math.PI / 2 * 0.2);
+    rig.group.scale.setScalar(1.3);
+    const beam = new THREE.Mesh(new THREE.CylinderGeometry(0.15, 0.15, 3, 8, 1, true), new THREE.MeshBasicMaterial({ color, transparent: true, opacity: 0.25, blending: THREE.AdditiveBlending, depthWrite: false, side: THREE.DoubleSide }));
+    beam.position.set(x, y + 1.5, z);
+    this.scene.add(rig.group, beam);
+    this.drops.push({ rig, beam, life: 20, base: y + 0.25 });
+  }
+
+  update(dt, t) {
+    for (const s of this.lights) { if (s.t > 0) { s.t -= dt; if (s.t <= 0) s.l.intensity = 0; } }
+    for (const tr of this.tracers) {
+      if (!tr.on) continue;
+      tr.age += dt;
+      // The streak travels from the muzzle to the impact point: head leads, tail trails `len` behind and keeps moving
+      // until it also reaches the end (then the tracer is retired).
+      const trav = tr.age * tr.speed;
+      const head = Math.min(tr.dist, trav), tail = Math.max(0, trav - tr.len);
+      if (tail >= tr.dist - 0.01) { tr.on = false; tr.m.visible = false; continue; }
+      const len = Math.max(0.05, head - tail), mid = (head + tail) / 2 / tr.dist;
+      tr.m.position.lerpVectors(tr.from, tr.to, mid);
+      tr.m.lookAt(tr.to);
+      tr.m.scale.set(tr.thick, tr.thick, len);
+      tr.m.material.opacity = 0.95;
+    }
+    this.sparks.update(dt); this.blood.update(dt);
+    for (const d of this.decals) if (d.m.visible) { d.life -= dt; if (d.life < 3) d.m.material.opacity = Math.max(0, d.life / 3 * 0.85); if (d.life <= 0) d.m.visible = false; }
+    for (let i = this.debris.length - 1; i >= 0; i--) {
+      const d = this.debris[i]; d.life -= dt;
+      if (d.life <= 0) { this.scene.remove(d.mesh); this.debris.splice(i, 1); continue; }
+      if (d.rest) continue;
+      d.vel.y -= 22 * dt;
+      d.mesh.position.addScaledVector(d.vel, dt);
+      d.mesh.rotation.x += d.av.x * dt; d.mesh.rotation.y += d.av.y * dt; d.mesh.rotation.z += d.av.z * dt;
+      const floor = surfaceHeight(d.mesh.position.x, d.mesh.position.z, d.mesh.position.y + 0.4) + 0.02;
+      if (d.mesh.position.y < floor) {
+        d.mesh.position.y = floor;
+        if (Math.abs(d.vel.y) > 1.2) { d.vel.y *= -0.35; d.vel.x *= 0.6; d.vel.z *= 0.6; d.av.multiplyScalar(0.5); }
+        else { d.rest = true; }
+      }
+    }
+    for (let i = this.drops.length - 1; i >= 0; i--) {
+      const d = this.drops[i]; d.life -= dt;
+      d.rig.group.rotation.y += dt * 1.2; d.rig.group.position.y = d.base + Math.sin(t * 2 + i) * 0.06;
+      if (d.life <= 0) { this.scene.remove(d.rig.group, d.beam); this.drops.splice(i, 1); }
+    }
+  }
+}

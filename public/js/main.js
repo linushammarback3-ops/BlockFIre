@@ -1,0 +1,786 @@
+import * as THREE from 'three';
+import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
+import { C, createPlayerState, stepPlayer } from '/shared/movement.js';
+import { traceShot, resolveOrigin } from '/shared/combat.js';
+import { getStats, reloadTime, spreadDeg, spreadDir, recoilKick, RARITY, ADS, CONSUMABLES, tracerColor, MATCH } from '/shared/weapons.js';
+import { buildWorld } from './world.js';
+import { createCharacter } from './character.js';
+import { WeaponRig, FX } from './weapons.js';
+import { SFX } from './audio.js';
+import { Loot } from './loot.js';
+
+// ?nolock = automated-test mode: skips pointer lock (headless Chromium is unusably slow with it) and treats input as locked.
+const TEST_MODE = new URLSearchParams(location.search).has('nolock');
+
+// ---------- Renderer / scene ----------
+const renderer = new THREE.WebGLRenderer({ antialias: true });
+renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
+renderer.setSize(innerWidth, innerHeight);
+renderer.shadowMap.enabled = true;
+renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+document.body.prepend(renderer.domElement);
+
+const scene = new THREE.Scene();
+const camera = new THREE.PerspectiveCamera(75, innerWidth / innerHeight, 0.1, 400);
+const { colliders, update: updateWorld } = buildWorld(scene);
+// Soft environment reflections so the metallic weapon meshes read as metal (Lambert world/characters are unaffected).
+const pmrem = new THREE.PMREMGenerator(renderer);
+scene.environment = pmrem.fromScene(new RoomEnvironment(), 0.04).texture;
+scene.environmentIntensity = 0.55;
+const fx = new FX(scene);
+const loot = new Loot(scene, fx);
+const raycaster = new THREE.Raycaster();
+
+addEventListener('resize', () => {
+  renderer.setSize(innerWidth, innerHeight);
+  camera.aspect = innerWidth / innerHeight;
+  camera.updateProjectionMatrix();
+});
+
+// ---------- DOM ----------
+const $ = (id) => document.getElementById(id);
+const overlay = $('overlay'), hud = $('hud'), msg = $('msg');
+let toastT = 0;
+const toast = (t) => { msg.textContent = t; toastT = 2.5; };
+
+// ---------- Local player ----------
+const me = createPlayerState();
+let prev = { x: 0, y: 0, z: 0 };
+let yaw = 0, pitch = 0, epoch = 0, myId = null, joined = false;
+let myChar = null;
+const SENS = 0.0022;
+const rc = { p: 0, y: 0 }, rcT = { p: 0, y: 0 };   // view recoil: displayed / target offsets (radians)
+let hp = 100, shield = 50, dead = false, deathUntil = 0, deathAngle = 0, deathPos = { x: 0, y: 0, z: 0 };
+
+// Inventory (server is authoritative; client predicts ammo/reload for responsiveness)
+let inv = [null, null, null], slot = 0;
+let lastWheel = 0;
+let nextFire = 0, reloadEnd = 0, burst = 0, lastShotAt = 0, shotIdx = 0, lastEmptyClick = 0;
+const _ws = new Map();                                // memoised: stats are immutable and read every frame
+const wstats = (w) => { const k = w.id + ':' + w.rarity; let st = _ws.get(k); if (!st) { st = getStats(w.id, w.rarity); _ws.set(k, st); } return st; };
+// Phase 4 match state (server-authoritative; endsAt / intermissionEnds are SERVER clock ms -> compare with serverNow()).
+let round = { n: 1, phase: 'live', endsAt: 0, intermissionEnds: 0, timeLimit: MATCH.roundMs, killLimit: MATCH.killLimit, result: null };
+const roundLive = () => round.phase === 'live';
+
+// ---------- Input ----------
+const keys = new Set();
+let jumpQueued = false, mouseHeld = false, fireQueuedAt = -1e9;
+let adsHeld = false, adsK = 0;                      // right mouse = aim down sights; adsK eases 0..1
+let scopeK = 0, scopeShown = false;                 // scopeK: like adsK but only for scope weapons (sniper); drives eye-level camera + scope overlay
+const HIP_FOV = 75;
+const locked = () => TEST_MODE || document.pointerLockElement === renderer.domElement;
+
+addEventListener('keydown', (e) => {
+  if (e.target.tagName === 'INPUT') return;
+  if (e.code === 'Tab') { e.preventDefault(); if (joined) $('score').style.display = 'block'; return; }
+  if (e.code === 'Space') { e.preventDefault(); if (!e.repeat) jumpQueued = true; } // held key never re-triggers: one press = one hop
+  if (e.code === 'Backspace') e.preventDefault();
+  if (!e.repeat) {
+    keys.add(e.code);
+    if (!joined || dead) return;
+    if (e.code === 'KeyR') startReload();
+    else if (e.code === 'KeyK' || e.code === 'Backspace') socket.emit('unstuck');
+    else if (e.code === 'Digit1') switchTo(0);
+    else if (e.code === 'Digit2') switchTo(1);
+    else if (e.code === 'Digit3') switchTo(2);
+    else if (e.code === 'KeyE') interact();
+    else if (e.code === 'KeyG') socket.emit('dropWeapon');
+  } else keys.add(e.code);
+});
+addEventListener('keyup', (e) => { keys.delete(e.code); if (e.code === 'Tab') $('score').style.display = 'none'; });
+addEventListener('blur', () => { keys.clear(); mouseHeld = false; adsHeld = false; $('score').style.display = 'none'; });
+addEventListener('mousemove', (e) => {
+  if (!locked() || dead) return;
+  const s = SENS * (camera.fov / HIP_FOV);           // lower sensitivity while zoomed so aim stays consistent
+  yaw -= e.movementX * s;
+  pitch = Math.max(-1.35, Math.min(1.35, pitch - e.movementY * s));
+});
+// Scroll wheel DOWN is a second jump bind (standard FPS bhop control). Each wheel tick = one discrete press.
+addEventListener('wheel', (e) => {
+  if (!joined) return;
+  e.preventDefault();
+  if (e.deltaY > 0) jumpQueued = true;
+  else if (e.deltaY < 0 && !dead && performance.now() - lastWheel > 160) { lastWheel = performance.now(); cycleWeapon(); }   // wheel UP swaps weapon
+}, { passive: false });
+addEventListener('mousedown', (e) => {
+  if (!joined) return;
+  if (!locked()) { if (e.button === 0) renderer.domElement.requestPointerLock(); return; }
+  if (e.button === 0) { mouseHeld = true; fireQueuedAt = performance.now(); }
+  else if (e.button === 2) adsHeld = true;
+});
+addEventListener('mouseup', (e) => { if (e.button === 0) mouseHeld = false; else if (e.button === 2) adsHeld = false; });
+addEventListener('contextmenu', (e) => e.preventDefault());
+document.addEventListener('pointerlockchange', () => {
+  if (!locked()) { mouseHeld = false; adsHeld = false; }
+  msg.textContent = joined && !locked() ? 'Click to resume' : '';
+});
+
+function readInput() {
+  const jump = jumpQueued; jumpQueued = false;     // edge: consumed by exactly one sim tick
+  return {
+    fwd: (keys.has('KeyW') ? 1 : 0) - (keys.has('KeyS') ? 1 : 0),
+    right: (keys.has('KeyD') ? 1 : 0) - (keys.has('KeyA') ? 1 : 0),
+    jump,
+    crouch: keys.has('ShiftLeft') || keys.has('ShiftRight') || keys.has('KeyC'),
+    yaw,
+  };
+}
+
+// ---------- Networking ----------
+const socket = io();
+const remotes = new Map(); // id -> { char, cur, target, w, dead, name }
+let scores = [];
+let srvOffset = 0, rtt = 0;
+const serverNow = () => Date.now() + srvOffset;
+function timeSync() {
+  const t0 = performance.now();
+  socket.emit('timeSync', (st) => { rtt = performance.now() - t0; srvOffset = st + rtt / 2 - Date.now(); socket.emit('ping', rtt); });
+}
+setInterval(() => { if (joined) timeSync(); }, 2000);
+
+function addRemote(p) {
+  if (p.id === myId || remotes.has(p.id)) return;
+  const char = createCharacter(p.color, p.name, fx);
+  char.setWeapon(p.w, p.r || 'common', 0.01);
+  char.setDead(!!p.dead);
+  scene.add(char.group);
+  remotes.set(p.id, { char, cur: { ...p }, target: { ...p }, w: p.w, r: p.r || 'common', dead: !!p.dead, name: p.name });
+  $('count').textContent = remotes.size + 1;
+}
+
+$('play').addEventListener('click', () => {
+  SFX.init();
+  socket.emit('join', { name: $('name').value.trim(), color: $('color').value });
+  if (!TEST_MODE) renderer.domElement.requestPointerLock(); // must happen inside the click handler
+});
+
+function applyLoadout(weapons, s) {
+  inv = weapons; slot = s;
+  reloadEnd = 0; nextFire = 0; burst = 0; shotIdx = 0;
+  const w = inv[slot];
+  if (w) myChar.setWeapon(w.id, w.rarity, 0.01); else myChar.setWeapon(null);
+  buildHotbar(); updateHud();
+}
+
+socket.on('init', ({ id, spawn, players, weapons, slot: s, hp: h, shield: sh, serverTime, crates, loot: lootList, round: rinfo }) => {
+  myId = id;
+  const mine = players.find((p) => p.id === id);
+  myChar = createCharacter(mine.color, null, fx);
+  scene.add(myChar.group);
+  Object.assign(me, createPlayerState(spawn.x, spawn.y, spawn.z));
+  prev = { x: me.x, y: me.y, z: me.z };
+  players.forEach(addRemote);
+  hp = h; shield = sh;
+  applyLoadout(weapons, s);
+  crates.forEach((c) => loot.addCrate(c));
+  lootList.forEach((l) => loot.addItem(l));
+  srvOffset = serverTime - Date.now();
+  timeSync();
+  overlay.style.display = 'none';
+  hud.style.display = 'block';
+  joined = true;
+  sizeCompass();
+  if (rinfo) applyRound(rinfo);
+});
+socket.on('playerJoined', addRemote);
+socket.on('playerLeft', (id) => {
+  const r = remotes.get(id);
+  if (r) { scene.remove(r.char.group); remotes.delete(id); }
+  $('count').textContent = remotes.size + 1;
+});
+socket.on('snapshot', ({ players }) => {
+  for (const p of players) {
+    const r = remotes.get(p.id);
+    if (!r) continue;
+    r.target = p;
+    if (p.w !== r.w || p.r !== r.r) { r.w = p.w; r.r = p.r; r.char.setWeapon(p.w, p.r || 'common', 0.3); }
+    if (!!p.dead !== r.dead) { r.dead = !!p.dead; r.char.setDead(r.dead); if (!r.dead) Object.assign(r.cur, p); }
+  }
+});
+function teleportTo(x, y, z, e) {
+  Object.assign(me, createPlayerState(x, y, z));
+  prev = { x, y, z };
+  epoch = e;
+}
+socket.on('correct', ({ x, y, z, epoch: e }) => teleportTo(x, y, z, e));
+socket.on('toast', toast);
+socket.on('disconnect', () => { msg.textContent = 'Disconnected from server'; });
+socket.on('scores', (s) => { scores = s; updateLeader(); if ($('score').style.display === 'block') renderScores(); });
+
+socket.on('ammo', (d) => {
+  const w = inv[d.slot]; if (!w) return;
+  w.mag = d.mag; w.reserve = d.reserve;
+  if (d.reloaded && d.slot === slot) reloadEnd = 0;
+  updateHud();
+});
+
+// --- combat events ---
+socket.on('shot', ({ id, w, r: rar, o, ends }) => {   // another player fired
+  const r = remotes.get(id); if (!r) return;
+  const st = getStats(w, rar || 'common');
+  const from = r.char.muzzleWorld(new THREE.Vector3());
+  r.char.fire();
+  for (const e of ends) {
+    // If the muzzle is past the impact point (point-blank), start the tracer at the server's shot origin instead.
+    const behind = (e[0] - o[0]) * (e[0] - from.x) + (e[1] - o[1]) * (e[1] - from.y) + (e[2] - o[2]) * (e[2] - from.z) < 0;
+    drawShotEnd(behind ? _o.set(o[0], o[1], o[2]) : from, e, tracerColor(st), true);
+  }
+  const dist = from.distanceTo(camera.position), vol = Math.max(0.05, 1 - dist / 90);
+  SFX.shot(w, vol);
+  if (st.pump) cycleSfx(w, vol);
+});
+socket.on('reloadStart', ({ id }) => {
+  const r = remotes.get(id); if (!r) return;
+  r.char.reload(reloadTime(getStats(r.w || 'pistol'), 0));
+});
+socket.on('weapon', ({ id, w, r: rar }) => { const r = remotes.get(id); if (r && (r.w !== w || r.r !== rar)) { r.w = w; r.r = rar; r.char.setWeapon(w, rar || 'common', 0.3); } });
+
+socket.on('hit', ({ id, dmg, head, kill }) => {
+  const r = remotes.get(id);
+  if (r) {
+    spawnDmgNumber(r.cur.x, r.cur.y + (r.cur.crouch ? 1.7 : 2.1), r.cur.z, dmg, head, kill);
+    _to.set(r.cur.x, r.cur.y + (head ? (r.cur.crouch ? 1.35 : 1.7) : (r.cur.crouch ? 0.8 : 1.2)), r.cur.z);
+    fx.impact(_to, [0, 0.4, 0], 'player');   // blood only on SERVER-confirmed hits (never predicted)
+  }
+  const el = $('hitm');
+  el.className = ''; void el.offsetWidth;
+  el.className = 'show ' + (kill ? 'kill' : head ? 'head' : '');
+  if (kill) SFX.kill(); else SFX.hit(head);
+});
+socket.on('hurt', ({ dmg, hp: h, shield: s, from }) => {
+  hp = h; shield = s; updateHud();
+  SFX.hurt();
+  const vg = $('vignette'); vg.classList.add('on'); setTimeout(() => vg.classList.remove('on'), 120);
+  const dx = from[0] - me.x, dz = from[1] - me.z;
+  const fwd = dx * -Math.sin(yaw) + dz * -Math.cos(yaw), right = dx * Math.cos(yaw) + dz * -Math.sin(yaw);
+  const a = document.createElement('div');
+  const ang = Math.atan2(right, fwd);
+  a.className = 'dmgarrow'; a.style.transform = `rotate(${ang}rad)`;
+  a.innerHTML = `<span style="transform:rotate(${-ang}rad)">−${dmg}</span>`;   // number stays upright while the arrow rotates
+  $('dmgring').appendChild(a); setTimeout(() => a.remove(), 1700);
+});
+socket.on('kill', ({ killer, victim, kname, vname, w, head }) => {
+  const row = document.createElement('div');
+  if (killer === myId || victim === myId) row.className = 'me';
+  const name = getStats(w).name;
+  row.innerHTML = `<b></b><span class="w">[${name}]${head ? ' <span class="hs">★HS</span>' : ''}</span><b></b>`;
+  row.children[0].textContent = kname; row.children[2].textContent = vname;
+  const kf = $('killfeed'); kf.appendChild(row);
+  while (kf.children.length > 6) kf.firstChild.remove();
+  setTimeout(() => row.remove(), 5600);
+});
+// --- loot (server-synced) ---
+socket.on('crateState', ({ id, open }) => {
+  loot.setCrateOpen(id, open);
+  const c = loot.crates.get(id);
+  if (open && c) SFX.crate();
+});
+let lastChime = 0;
+socket.on('lootSpawn', (d) => {
+  loot.addItem(d);
+  // Subtle chime when an Epic / Legendary weapon appears nearby (crate pop-out or another player's drop). Skip our own drops.
+  if (!joined || dead || d.kind !== 'weapon' || (d.w.rarity !== 'epic' && d.w.rarity !== 'legendary')) return;
+  const dist = Math.hypot(d.x - me.x, d.y - me.y, d.z - me.z), t = performance.now();
+  if (dist > 45 || (!d.from && dist < 1.6) || t - lastChime < 400) return;
+  lastChime = t; SFX.rare(d.w.rarity, Math.max(0.4, 1 - dist / 60));
+});
+socket.on('lootGone', ({ id }) => loot.removeItem(id));
+socket.on('inv', ({ weapons, slot: s, keepState }) => {
+  const prevSlot = slot;
+  inv = weapons; slot = s;
+  if (keepState) { buildHotbar(); updateHud(); return; }           // ammo-pack refill: nothing else changes
+  reloadEnd = 0; burst = 0; shotIdx = 0; myChar.cancelReload();
+  const w = inv[slot];
+  if (w) { myChar.setWeapon(w.id, w.rarity, wstats(w).draw); nextFire = Math.max(nextFire, performance.now() + wstats(w).draw * 1000); if (slot !== prevSlot) SFX.pickup(); }
+  else myChar.setWeapon(null);
+  buildHotbar(); updateHud();
+});
+socket.on('vitals', ({ hp: h, shield: s }) => { hp = h; shield = s; updateHud(); SFX.pickup(); });
+socket.on('died', ({ byName, w, respawnIn, x, y, z }) => {
+  dead = true; mouseHeld = false; adsHeld = false;
+  deathUntil = performance.now() + respawnIn; deathPos = { x, y, z }; deathAngle = yaw;
+  me.x = x; me.y = y; me.z = z; me.vx = me.vy = me.vz = 0;
+  reloadEnd = 0; myChar.cancelReload(); myChar.setDead(true); myChar.group.visible = true;
+  $('dby').textContent = `by ${byName} — ${getStats(w).name}`;
+  $('death').style.display = 'block'; $('reload').style.display = 'none'; $('prompt').style.display = 'none';
+});
+socket.on('respawn', ({ x, y, z, epoch: e, hp: h, shield: s, weapons, slot: sl }) => {
+  teleportTo(x, y, z, e);
+  dead = false; hp = h; shield = s; pitch = 0; rc.p = rc.y = rcT.p = rcT.y = 0;
+  myChar.setDead(false);
+  applyLoadout(weapons, sl);
+  if (myChar.weaponRig) myChar.weaponRig.draw(0.4);
+  $('death').style.display = 'none';
+});
+
+// --- Phase 4: rounds + streak banners ---
+socket.on('roundEnd', (info) => { applyRound(info); SFX.roundEnd(); });
+socket.on('roundStart', (info) => {
+  applyRound(info);
+  $('streak').textContent = '';
+  toast(`Round ${info.n} — go!`); SFX.roundStart();
+});
+socket.on('streak', ({ id, name, tier, label, streak }) => {
+  const box = $('streak'), mine = id === myId, d = document.createElement('div');
+  d.className = (mine ? 'me ' : 'other ') + tier;
+  if (mine) {
+    d.textContent = label;
+    if (tier === 'rampage' || tier === 'unstoppable') { const sub = document.createElement('span'); sub.className = 'sub'; sub.textContent = `${streak} kill streak`; d.appendChild(sub); }
+    SFX.streak(tier);
+  } else d.textContent = `${name} — ${label}`;
+  box.appendChild(d);
+  while (box.children.length > 3) box.firstChild.remove();
+  setTimeout(() => d.remove(), 2700);
+});
+
+function sendState() {
+  socket.volatile.emit('state', {
+    x: me.x, y: me.y, z: me.z, vx: me.vx, vy: me.vy, vz: me.vz,
+    yaw: yaw + rc.y, pitch: Math.max(-1.35, Math.min(1.35, pitch + rc.p)), crouch: me.crouch, grounded: me.grounded, e: epoch,
+  });
+}
+
+// ---------- Weapons: fire / reload / switch (client-predicted, server-validated) ----------
+function startReload() {
+  if (dead || reloadEnd) return;
+  const w = inv[slot]; if (!w) return;
+  const st = wstats(w);
+  if (w.mag >= st.mag || w.reserve <= 0) return;
+  const dur = reloadTime(st, w.mag);
+  reloadEnd = performance.now() + dur * 1000 + 60;   // small margin: server finishes ~half an RTT later than we do
+  myChar.reload(dur);
+  SFX.reload();
+  socket.emit('reload');
+}
+function finishReloadLocal() {
+  const w = inv[slot]; if (!w) { reloadEnd = 0; return; }
+  const st = wstats(w);
+  const take = Math.min(st.mag - w.mag, w.reserve);
+  w.mag += take; w.reserve -= take; reloadEnd = 0; updateHud();
+}
+function cycleWeapon() {
+  for (let i = 1; i <= 3; i++) { const n = (slot + i) % 3; if (inv[n]) { switchTo(n); return; } }
+}
+// Pump / bolt cycle sound a moment after the shot (shotgun pump, sniper bolt).
+const cycleSfx = (id, vol) => setTimeout(() => (id === 'sniper' ? SFX.bolt(vol) : SFX.pump(vol)), id === 'sniper' ? 450 : 250);
+let promptTarget = null;
+function interact() { if (promptTarget) socket.emit('interact', { k: promptTarget.k, id: promptTarget.id }); }
+function updatePrompt() {
+  const el = $('prompt');
+  promptTarget = (dead || !roundLive()) ? null : loot.nearest(me.x, me.y, me.z);
+  if (!promptTarget) { el.style.display = 'none'; return; }
+  let html;
+  if (promptTarget.k === 'crate') html = '<b>E</b> Open loot crate';
+  else {
+    const w = promptTarget.data.w, st = getStats(w.id, w.rarity), full = inv.every((x) => x);
+    const cur = inv[slot];
+    html = `<b>E</b> ${full && cur ? 'Swap ' + getStats(cur.id, cur.rarity).name + ' for' : 'Pick up'} <span style="color:${RARITY[w.rarity].color}">${RARITY[w.rarity].name} ${st.name}</span>`;
+  }
+  el.innerHTML = html; el.style.display = 'block';
+}
+function switchTo(n) {
+  if (n === slot || !inv[n] || dead) return;
+  slot = n; reloadEnd = 0; burst = 0;
+  const w = inv[n], st = wstats(w);
+  nextFire = Math.max(nextFire, performance.now() + st.draw * 1000);
+  myChar.setWeapon(w.id, w.rarity, st.draw);
+  SFX.draw();
+  socket.emit('switch', { slot: n });
+  buildHotbar(); updateHud();
+}
+
+const _m = new THREE.Vector3(), _to = new THREE.Vector3(), _o = new THREE.Vector3();
+// fromServer: only server-confirmed shots (other players') draw blood. Our own predicted shots never do:
+// our blood comes from the server's `hit` event, so a miss can never show a hit effect.
+function drawShotEnd(from, e, color, fromServer = false) {
+  _to.set(e[0], e[1], e[2]);
+  fx.tracer(from, _to, color);
+  if (e[3] === 1) fx.impact(_to, [e[4], e[5], e[6]], 'world');
+  else if (e[3] === 2 && fromServer) fx.impact(_to, [0, 0.4, 0], 'player');
+}
+
+function tryFire(now) {
+  const w = inv[slot]; if (!w) return;
+  const st = wstats(w);
+  const wants = st.auto ? mouseHeld : (now - fireQueuedAt < 140);
+  if (!wants || now < nextFire || reloadEnd) return;
+  if (w.mag <= 0) {
+    fireQueuedAt = -1e9;
+    if (w.reserve > 0) startReload();
+    else if (now - lastEmptyClick > 300) { SFX.empty(); lastEmptyClick = now; }
+    return;
+  }
+  fireQueuedAt = -1e9;
+  nextFire = now + st.cooldown * 1000;
+  if (now - lastShotAt > st.burstReset * 1000) { burst = 0; shotIdx = 0; }
+  lastShotAt = now;
+  w.mag--;
+
+  // 1. Cast from camera through crosshair to find the 3D point you are aiming at
+  const vy = yaw + rc.y, vp = Math.max(-1.35, Math.min(1.35, pitch + rc.p)), cp = Math.cos(vp);
+  const camDir = [-Math.sin(vy) * cp, Math.sin(vp), -Math.cos(vy) * cp];
+  const eye = [me.x, me.y + (me.crouch ? 1.05 : 1.55), me.z];
+  const cpos = camera.position;
+  const k = Math.max(0, (eye[0] - cpos.x) * camDir[0] + (eye[1] - cpos.y) * camDir[1] + (eye[2] - cpos.z) * camDir[2]);
+  const camStart = [cpos.x + camDir[0] * k, cpos.y + camDir[1] * k, cpos.z + camDir[2] * k];
+
+  const targets = [];
+  for (const [id, r] of remotes) if (!r.dead) targets.push({ id, x: r.cur.x, y: r.cur.y, z: r.cur.z, crouch: r.cur.crouch });
+
+  const aimHit = traceShot(camStart, camDir, st.range, targets);
+  const aimPt = [
+    camStart[0] + camDir[0] * aimHit.t,
+    camStart[1] + camDir[1] * aimHit.t,
+    camStart[2] + camDir[2] * aimHit.t,
+  ];
+
+  // 2. Bullet origin is the gun muzzle, EXCEPT at point-blank: if the aim point is not clearly ahead of the muzzle
+  //    (target "kissing" us, muzzle poking through/behind it), shoot straight down the crosshair ray instead.
+  //    This is the fix for "hit effects but no damage" at melee range. Both sides then validate with the
+  //    shared resolveOrigin(), so client prediction and server authority use identical origins.
+  myChar.muzzleWorld(_m);
+  const from = _m.clone();
+  const muzzleAhead = (from.x - camStart[0]) * camDir[0] + (from.y - camStart[1]) * camDir[1] + (from.z - camStart[2]) * camDir[2];
+  const pointBlank = aimHit.t <= muzzleAhead + 0.25;
+  let o, f;
+  if (pointBlank) {
+    o = camStart; f = camDir;
+  } else {
+    const chest = [me.x, me.y + (me.crouch ? 0.95 : 1.35), me.z];
+    o = [from.x, from.y, from.z];
+    const toMuzzle = [o[0] - chest[0], o[1] - chest[1], o[2] - chest[2]];
+    const mDist = Math.hypot(toMuzzle[0], toMuzzle[1], toMuzzle[2]);
+    if (mDist > 0.05) {     // barrel poking into a wall: clip back to chest
+      const wallCheck = traceShot(chest, [toMuzzle[0] / mDist, toMuzzle[1] / mDist, toMuzzle[2] / mDist], mDist, []);
+      if (wallCheck.kind === 'world' && wallCheck.t < mDist) o = chest;
+    }
+    f = [aimPt[0] - o[0], aimPt[1] - o[1], aimPt[2] - o[2]];
+    const fl = Math.hypot(f[0], f[1], f[2]);
+    f = fl > 0.05 ? [f[0] / fl, f[1] / fl, f[2] / fl] : camDir;
+  }
+  o = resolveOrigin(o, eye);                    // identical validation to the server
+  const tFrom = pointBlank ? _o.set(o[0], o[1], o[2]).clone() : from;   // tracer starts at the origin when the muzzle is past the target
+
+  const seed = (Math.random() * 4294967295) >>> 0;
+  const ads = adsK > 0.6;
+  const spread = spreadDeg(st, { speed: Math.hypot(me.vx, me.vz), grounded: me.grounded, crouch: me.crouch, burst, ads });
+  burst++;
+
+  for (let i = 0; i < st.pellets; i++) {
+    const d = spreadDir(f, spread, seed, i);
+    const h = traceShot(o, d, st.range, targets);
+    const e = [o[0] + d[0] * h.t, o[1] + d[1] * h.t, o[2] + d[2] * h.t];
+    if (h.kind === 'world') drawShotEnd(tFrom, [...e, 1, ...h.n], tracerColor(st));
+    else drawShotEnd(tFrom, [...e, 0], tracerColor(st));   // player hits: no predicted blood (server `hit` draws it)
+  }
+  myChar.fire();
+  SFX.shot(w.id, 0.9);
+  if (st.pump) cycleSfx(w.id, 0.7);
+
+  const [kp, ky] = recoilKick(st, shotIdx++);
+  const rm = ads ? ADS.recoil : 1;
+  rcT.p = Math.min(0.7, rcT.p + kp * rm); rcT.y += ky * rm;
+  recoilDecay = st.recoil.decay;
+
+  socket.emit('fire', { o, d: f, seed, t: serverNow() - rtt / 2 - 90, ads });
+  updateHud();
+}
+
+
+let recoilDecay = 8;
+
+// ---------- Camera (over-the-shoulder, collision-safe) ----------
+const SHOULDER = 0.7, CAM_DIST = 4.2, ADS_SHOULDER = 0.9, ADS_DIST = 2.7;
+let camFrac = 1, eyeH = 1.55;
+const _f = new THREE.Vector3(), _r = new THREE.Vector3(), _pivot = new THREE.Vector3(),
+  _dir = new THREE.Vector3(), _pos = new THREE.Vector3();
+
+function updateCamera(px, py, pz, dt) {
+  eyeH += ((me.crouch ? 1.05 : 1.55) - eyeH) * (1 - Math.exp(-12 * dt));
+  const vy = yaw + rc.y, vp = Math.max(-1.35, Math.min(1.35, pitch + rc.p));
+  const cp = Math.cos(vp);
+  _f.set(-Math.sin(vy) * cp, Math.sin(vp), -Math.cos(vy) * cp);
+  _r.set(Math.cos(vy), 0, -Math.sin(vy));
+  _pivot.set(px, py + eyeH, pz);
+
+  // Scope weapons: as scopeK -> 1 the camera slides to the player's eye (true scoped view, body hidden). Never exactly 0 distance.
+  const sc = scopeK * 0.97;
+  const sh = (SHOULDER + (ADS_SHOULDER - SHOULDER) * adsK) * (1 - sc), cd = (CAM_DIST + (ADS_DIST - CAM_DIST) * adsK) * (1 - sc);
+  _dir.copy(_r).multiplyScalar(sh).addScaledVector(_f, -cd);
+  _dir.y += 0.15 * (1 - sc);
+  const len = _dir.length();
+  _dir.divideScalar(len);
+
+  raycaster.set(_pivot, _dir);
+  raycaster.far = len;
+  const hit = raycaster.intersectObjects(colliders, false)[0];
+  const target = hit ? Math.max(0.04, (hit.distance - 0.3) / len) : 1;
+  if (target < camFrac) camFrac = target;
+  else camFrac += (target - camFrac) * (1 - Math.exp(-7 * dt));
+
+  _pos.copy(_pivot).addScaledVector(_dir, camFrac * len);
+  _pos.y = Math.max(_pos.y, 0.15);
+  camera.position.copy(_pos);
+  camera.lookAt(_pos.x + _f.x * 20, _pos.y + _f.y * 20, _pos.z + _f.z * 20);
+  return camFrac * len;
+}
+
+function updateDeathCam(dt) {
+  deathAngle += dt * 0.6;
+  camera.position.set(deathPos.x + Math.sin(deathAngle) * 5, deathPos.y + 3.2, deathPos.z + Math.cos(deathAngle) * 5);
+  camera.lookAt(deathPos.x, deathPos.y + 0.6, deathPos.z);
+}
+
+// ---------- Floating damage numbers (world-anchored, rise + fade) ----------
+const dmgNums = [];
+function spawnDmgNumber(x, y, z, dmg, head, kill) {
+  const el = document.createElement('div');
+  el.className = 'dnum' + (kill ? ' kill' : head ? ' head' : '');
+  el.textContent = dmg;
+  $('dmgnums').appendChild(el);
+  dmgNums.push({ el, pos: new THREE.Vector3(x, y, z), t: 0, jx: (Math.random() - 0.5) * 50 });
+  if (dmgNums.length > 24) dmgNums.shift().el.remove();
+}
+const _pj = new THREE.Vector3();
+function updateDmgNumbers(dt) {
+  camera.updateMatrixWorld();
+  for (let i = dmgNums.length - 1; i >= 0; i--) {
+    const d = dmgNums[i]; d.t += dt;
+    if (d.t > 1.0) { d.el.remove(); dmgNums.splice(i, 1); continue; }
+    _pj.copy(d.pos); _pj.y += d.t * 0.9;
+    _pj.project(camera);
+    if (_pj.z > 1) { d.el.style.display = 'none'; continue; }
+    d.el.style.display = 'block';
+    const pop = d.t < 0.12 ? 1 + (0.12 - d.t) * 6 : 1;
+    d.el.style.transform = `translate(${(_pj.x * 0.5 + 0.5) * innerWidth + d.jx}px, ${(-_pj.y * 0.5 + 0.5) * innerHeight}px) translate(-50%, -50%) scale(${pop})`;
+    d.el.style.opacity = Math.min(1, (1 - d.t) * 2);
+  }
+}
+
+// ---------- HUD ----------
+function buildHotbar() {
+  const hb = $('hotbar'); hb.innerHTML = '';
+  inv.forEach((w, i) => {
+    const d = document.createElement('div');
+    d.className = 'slot' + (i === slot ? ' on' : '') + (w ? '' : ' empty');
+    if (w) { d.style.borderColor = RARITY[w.rarity].color; d.innerHTML = `<b>${i + 1}</b>${getStats(w.id).name}`; }
+    else d.innerHTML = `<b>${i + 1}</b>empty`;
+    hb.appendChild(d);
+  });
+}
+function updateHud() {
+  $('hpbar').style.width = `${Math.max(0, hp)}%`; $('hptxt').textContent = Math.ceil(hp);
+  $('shbar').style.width = `${(Math.max(0, shield) / 50) * 100}%`; $('shtxt').textContent = Math.ceil(shield);
+  [...$('hotbar').children].forEach((el, i) => el.classList.toggle('on', i === slot));
+  const w = inv[slot];
+  if (!w) { $('wname').textContent = 'Unarmed'; $('wname').style.color = '#aaa'; $('ammonum').innerHTML = '— <small>find a weapon</small>'; $('ammonum').classList.remove('low'); return; }
+  const st = wstats(w);
+  $('wname').textContent = `${RARITY[w.rarity].name} ${st.name}`;
+  $('wname').style.color = RARITY[w.rarity].color;
+  const n = $('ammonum');
+  n.innerHTML = `${w.mag} <small>/ ${w.reserve}</small>`;
+  n.classList.toggle('low', w.mag <= Math.ceil(st.mag * 0.25));
+}
+function renderScores() {
+  const rows = [...scores].sort((a, b) => b.kills - a.kills || a.deaths - b.deaths);
+  const body = $('scorebody'); body.innerHTML = '';
+  for (const s of rows) {
+    const tr = document.createElement('tr'); if (s.id === myId) tr.className = 'me';
+    for (const v of [s.name, s.kills, s.deaths, s.id === myId ? Math.round(rtt) : s.ping]) { const td = document.createElement('td'); td.textContent = v; tr.appendChild(td); }
+    body.appendChild(tr);
+  }
+}
+setInterval(() => { if ($('score').style.display === 'block') renderScores(); }, 500);
+
+// ---------- Phase 4 HUD: round timer, leader, podium, scope overlay, compass ----------
+let lastSec = -1;
+function applyRound(info) {
+  round = { ...round, ...info };
+  $('rnum').textContent = `Round ${round.n}`;
+  lastSec = -1;
+  updateLeader();
+  if (round.phase === 'ended' && round.result) showRoundEnd(round); else $('roundend').style.display = 'none';
+}
+function updateLeader() {
+  const rows = [...scores].sort((a, b) => b.kills - a.kills || a.deaths - b.deaths), top = rows[0], el = $('rlead');
+  el.textContent = '';
+  if (!top || top.kills === 0) { el.textContent = `First to ${round.killLimit} kills`; return; }
+  const b = document.createElement('b'); b.textContent = top.id === myId ? 'You' : top.name;
+  el.append('★ ', b, ` ${top.kills} / ${round.killLimit}`);
+  const mine = scores.find((s) => s.id === myId);
+  if (mine && top.id !== myId) el.append(` · You ${mine.kills}`);
+}
+function updateRoundHud() {
+  const sec = Math.ceil((roundLive() ? Math.max(0, round.endsAt - serverNow()) : 0) / 1000);
+  if (sec !== lastSec) {
+    lastSec = sec;
+    const el = $('rtime'); el.textContent = `${Math.floor(sec / 60)}:${String(sec % 60).padStart(2, '0')}`;
+    el.classList.toggle('low', roundLive() && sec <= 30);
+  }
+  if (!roundLive()) $('rcount').textContent = Math.max(0, Math.ceil((round.intermissionEnds - serverNow()) / 1000));
+}
+function showRoundEnd(info) {
+  const r = info.result, pod = $('podium'); pod.textContent = '';
+  mouseHeld = false; $('prompt').style.display = 'none';
+  $('rtitle').textContent = `ROUND ${r.n} COMPLETE`;
+  $('rwinner').textContent = r.draw ? 'No winner' : (r.winnerId === myId ? 'You win!' : `${r.podium[0].name} wins`);
+  $('rreason').textContent = r.draw ? 'Nobody scored this round' : r.reason === 'kills' ? `First to ${info.killLimit} kills` : 'Time limit reached';
+  for (const i of [1, 0, 2]) {                                   // classic podium order: 2nd, 1st, 3rd
+    const e = r.podium[i]; if (!e) continue;
+    const d = document.createElement('div'); d.className = `pod p${i + 1}${e.id === myId ? ' me' : ''}`;
+    const n = document.createElement('div'); n.className = 'pn'; n.textContent = e.name;
+    const k = document.createElement('div'); k.className = 'pk'; k.textContent = `${e.kills} kills · ${e.deaths} deaths`;
+    const b = document.createElement('div'); b.className = 'bar'; b.textContent = i + 1;
+    d.append(n, k, b); pod.appendChild(d);
+  }
+  $('roundend').style.display = 'grid';
+}
+function updateScopeOverlay() {
+  const show = scopeK > 0.82 && !dead && roundLive();
+  const el = $('scope');
+  if (show) {
+    el.style.opacity = Math.min(1, (scopeK - 0.82) / 0.12);
+    if (!scopeShown) { el.style.display = 'block'; $('cross').style.visibility = 'hidden'; SFX.scope(); }
+  } else if (scopeShown) { el.style.display = 'none'; $('cross').style.visibility = 'visible'; SFX.scope(); }
+  scopeShown = show;
+}
+
+// Compass: heading = -yaw (clockwise from North; North = world -Z, East = +X). Visible window = +-90 deg.
+const cmpCv = $('compass'), cmpG = cmpCv.getContext('2d');
+let cmpW = 0, cmpH = 0;
+function sizeCompass() {
+  const w = cmpCv.clientWidth, h = cmpCv.clientHeight; if (!w || !h) return;
+  const dpr = Math.min(devicePixelRatio || 1, 2);
+  cmpCv.width = Math.round(w * dpr); cmpCv.height = Math.round(h * dpr); cmpG.setTransform(dpr, 0, 0, dpr, 0, 0);
+  cmpW = w; cmpH = h;
+}
+addEventListener('resize', sizeCompass);
+const wrap180 = (a) => ((((a + 180) % 360) + 360) % 360) - 180;
+function drawCompass() {
+  if (!cmpW) { sizeCompass(); if (!cmpW) return; }
+  const g = cmpG, w = cmpW, h = cmpH, half = 90, hw = w / 2 - 12, my = h - 9;
+  const hd = (((-yaw * 180) / Math.PI) % 360 + 360) % 360, xOf = (rel) => w / 2 + (rel / half) * hw;
+  g.clearRect(0, 0, w, h);
+  g.fillStyle = 'rgba(18,22,28,.62)'; g.fillRect(0, 0, w, h);
+  g.textAlign = 'center'; g.textBaseline = 'middle';
+  for (let a = Math.ceil((hd - half) / 15) * 15; a <= hd + half; a += 15) {
+    const rel = a - hd, x = xOf(rel), al = 1 - Math.pow(Math.abs(rel) / half, 2) * 0.85, b = ((a % 360) + 360) % 360;
+    g.globalAlpha = al;
+    if (b % 90 === 0) { g.font = 'bold 14px "Trebuchet MS", sans-serif'; g.fillStyle = b === 0 ? '#ff6b5a' : '#f3efe6'; g.fillText('NESW'[b / 90], x, 10); }
+    else { g.strokeStyle = '#f3efe6'; g.lineWidth = 1; g.beginPath(); g.moveTo(x, 6); g.lineTo(x, b % 45 === 0 ? 14 : 10); g.stroke(); }
+  }
+  // closed loot crates: cyan = normal, gold = tier-1 hot crate. Beyond +-90 deg the marker pins to the edge as a chevron.
+  let near = null, nd = Infinity;
+  for (const c of loot.crates.values()) {
+    if (c.open) continue;
+    const dx = c.data.x - me.x, dz = c.data.z - me.z, dist = Math.hypot(dx, dz);
+    const rel = wrap180((Math.atan2(dx, -dz) * 180) / Math.PI - hd), edge = Math.abs(rel) > half, x = xOf(Math.max(-half, Math.min(half, rel)));
+    const col = c.data.tier > 0 ? '#ffcc33' : '#35e0ff';
+    g.globalAlpha = edge ? 0.55 : 1; g.fillStyle = col; g.beginPath();
+    if (edge) { const s = rel > 0 ? 1 : -1; g.moveTo(x + s * 5, my); g.lineTo(x - s * 2, my - 4.5); g.lineTo(x - s * 2, my + 4.5); }
+    else { g.moveTo(x, my - 5.5); g.lineTo(x + 4.5, my); g.lineTo(x, my + 5.5); g.lineTo(x - 4.5, my); }
+    g.closePath(); g.fill();
+    if (dist < nd) { nd = dist; near = { x, col, edge, dy: c.data.y - me.y }; }
+  }
+  if (near && !near.edge) {       // distance to the nearest closed crate (with a height hint)
+    g.globalAlpha = 0.85; g.fillStyle = near.col; g.font = '10px "Trebuchet MS", sans-serif';
+    const right = near.x < w - 56; g.textAlign = right ? 'left' : 'right';
+    g.fillText(`${Math.round(nd)}m${near.dy > 2.5 ? ' ▲' : near.dy < -2.5 ? ' ▼' : ''}`, near.x + (right ? 8 : -8), my);
+  }
+  g.globalAlpha = 1; g.fillStyle = '#ffb703'; g.beginPath(); g.moveTo(w / 2 - 4, 0); g.lineTo(w / 2 + 4, 0); g.lineTo(w / 2, 5); g.closePath(); g.fill();   // centre notch
+}
+
+// ---------- Main loop ----------
+const speedEl = $('speed'), crossEls = ['cl', 'cr', 'ct', 'cb'].map($);
+let last = performance.now(), acc = 0, sendAcc = 0, clock = 0;
+const angleLerp = (a, b, k) => a + Math.atan2(Math.sin(b - a), Math.cos(b - a)) * k;
+
+function frame(now) {
+  requestAnimationFrame(frame);
+  const dt = Math.min(0.1, (now - last) / 1000);
+  last = now; clock += dt;
+  if (toastT > 0 && (toastT -= dt) <= 0 && locked()) msg.textContent = '';
+
+  if (joined) {
+    // Recoil dynamics: the target offset decays (view recovers); the displayed offset chases it for a snappy kick.
+    const decay = Math.exp(-recoilDecay * dt);
+    rcT.p *= decay; rcT.y *= decay;
+    const kk = 1 - Math.exp(-40 * dt);
+    rc.p += (rcT.p - rc.p) * kk; rc.y += (rcT.y - rc.y) * kk;
+
+    adsK += (((adsHeld && !dead) ? 1 : 0) - adsK) * (1 - Math.exp(-14 * dt));
+    const wsel = inv[slot];
+    scopeK += (((wsel && wstats(wsel).scope) ? adsK : 0) - scopeK) * (1 - Math.exp(-20 * dt));
+    const targetFov = wsel ? HIP_FOV + (wstats(wsel).adsFov - HIP_FOV) * adsK : HIP_FOV;
+    if (Math.abs(camera.fov - targetFov) > 0.01) { camera.fov = targetFov; camera.updateProjectionMatrix(); }
+
+    if (!dead) {
+      // Fixed 60 Hz simulation = same physics the server's sanity checks assume
+      acc += dt;
+      while (acc >= C.TICK) {
+        prev = { x: me.x, y: me.y, z: me.z };
+        stepPlayer(me, readInput(), C.TICK);
+        acc -= C.TICK;
+        if (me.y < -30) socket.emit('unstuck');
+      }
+    } else { jumpQueued = false; }
+    const a = acc / C.TICK;
+    const rx = prev.x + (me.x - prev.x) * a, ry = prev.y + (me.y - prev.y) * a, rz = prev.z + (me.z - prev.z) * a;
+    const speed = Math.hypot(me.vx, me.vz);
+
+    myChar.update({
+      x: dead ? me.x : rx, y: dead ? me.y : ry, z: dead ? me.z : rz,
+      yaw: yaw + rc.y, pitch: Math.max(-1.35, Math.min(1.35, pitch + rc.p)), speed, grounded: me.grounded, crouch: me.crouch,
+    }, dt);
+    if (dead) {
+      updateDeathCam(dt);
+      myChar.group.visible = true;
+      $('dtimer').textContent = Math.max(0, (deathUntil - now) / 1000).toFixed(1);
+    } else {
+      const camDist = updateCamera(rx, ry, rz, dt);
+      myChar.group.visible = camDist > 1.1;
+    }
+
+    if (!dead && locked() && roundLive()) tryFire(now);          // no shooting during the round-end intermission
+    if (reloadEnd && now >= reloadEnd) finishReloadLocal();
+
+    sendAcc += dt;
+    if (!dead && sendAcc >= 1 / 30) { sendAcc = 0; sendState(); }
+
+    // HUD
+    speedEl.textContent = speed.toFixed(1);
+    $('hops').textContent = me.hops > 0 ? `BHOP ×${me.hops}` : '';
+    const w = inv[slot];
+    if (w) {
+      const st = wstats(w);
+      const sp = spreadDeg(st, { speed, grounded: me.grounded, crouch: me.crouch, burst, ads: adsK > 0.6 });
+      const gap = 4 + Math.tan(sp * Math.PI / 180) * (innerHeight / 2) / Math.tan(camera.fov * Math.PI / 360);
+      crossEls[0].style.left = `${-gap - 8}px`; crossEls[1].style.left = `${gap}px`;
+      crossEls[2].style.top = `${-gap - 8}px`; crossEls[3].style.top = `${gap}px`;
+      const rl = $('reload');
+      if (reloadEnd && !dead) { rl.style.display = 'block'; const tot = reloadTime(st, 0) * 1000; $('reloadfill').style.width = `${Math.min(100, 100 - ((reloadEnd - now) / Math.max(tot, 1)) * 100)}%`; }
+      else rl.style.display = 'none';
+    }
+
+    // Remote players: smooth toward latest snapshot
+    const k = 1 - Math.exp(-16 * dt);
+    for (const r of remotes.values()) {
+      const c = r.cur, t = r.target;
+      if (Math.hypot(t.x - c.x, t.z - c.z) > 8) { c.x = t.x; c.y = t.y; c.z = t.z; }
+      c.x += (t.x - c.x) * k; c.y += (t.y - c.y) * k; c.z += (t.z - c.z) * k;
+      c.yaw = angleLerp(c.yaw, t.yaw, k);
+      c.pitch += (t.pitch - c.pitch) * k;
+      c.crouch = t.crouch;
+      r.char.update({ x: c.x, y: c.y, z: c.z, yaw: c.yaw, pitch: c.pitch, speed: Math.hypot(t.vx, t.vz), grounded: t.grounded, crouch: t.crouch }, dt);
+    }
+    fx.update(dt, clock);
+    updateWorld(clock); loot.update(dt, clock); updatePrompt();
+    updateDmgNumbers(dt);
+    updateRoundHud(); updateScopeOverlay(); drawCompass();
+  }
+  renderer.render(scene, camera);
+}
+requestAnimationFrame(frame);
+
+// Debug handle for automated tests / console poking.
+window.__bf = { get round() { return round; }, get scopeK() { return scopeK; }, setView(y, p) { yaw = y; pitch = p; }, fx, get adsK() { return adsK; }, me, remotes, get inv() { return inv; }, get hp() { return hp; }, get dead() { return dead; }, get slot() { return slot; }, socket, camera, scene, loot, get crates() { return loot.crates; } };

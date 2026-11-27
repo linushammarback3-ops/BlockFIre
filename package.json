@@ -1,0 +1,18 @@
+{
+  "name": "blockfire",
+  "version": "0.4.0",
+  "description": "Web-based 3D third-person PvP looter shooter (Three.js + Socket.io)",
+  "type": "module",
+  "main": "server/index.js",
+  "scripts": {
+    "start": "node server/index.js",
+    "dev": "node --watch server/index.js",
+    "test": "node tests/run-all.mjs"
+  },
+  "engines": { "node": ">=18" },
+  "dependencies": {
+    "express": "^4.19.2",
+    "socket.io": "^4.7.5",
+    "three": "^0.170.0"
+  }
+}

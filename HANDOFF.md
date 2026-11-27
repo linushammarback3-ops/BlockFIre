@@ -1,0 +1,152 @@
+# Blockfire: Handoff Notes (state after Phase 4)
+
+Written so another dev/AI can continue with only this file and the code. Read sections 1-2 first, 4 for what Phase 4 added, 9 before touching anything.
+
+## 1. What the project is
+Web-based 3D third-person **PvP-only** looter shooter. Blocky low-poly characters, detailed procedural weapons, medium-detail arena.
+Stack: Node + Express + Socket.io server (server/index.js), vanilla ES-module client with Three.js served from /vendor/three (= node_modules/three, no CDN).
+shared/ is imported by both sides (client reaches it at /shared/...). Server listens on process.env.PORT || 3000. No build step, no bundler, no assets (everything procedural: meshes, textures, audio).
+
+### Layout
+- server/index.js        Authoritative combat + loot + **match rounds/streaks** + 20 Hz snapshots
+- shared/map.js          Arena data: boxes, ramps (dir 0..3), pads, spawns (8), lootCrates (6)
+- shared/movement.js     Manual-bhop physics (client-predicted; server only sanity-checks movement)
+- shared/combat.js       Ray vs map/players, traceShot, resolveOrigin (shot-origin validation)
+- shared/weapons.js      WEAPONS (5), RARITY, getStats, spread/recoil, loadout, LOOT tables, CONSUMABLES, **MATCH constants, STREAK_LABELS**
+- public/index.html      HUD + overlay + importmap (all CSS inline)
+- public/js/main.js      Client loop, input, camera, networking, HUD, prediction of shots, **round HUD / podium / compass / scope overlay**
+- public/js/world.js     Procedural textures, sky, animated jump pads
+- public/js/loot.js      Crate + floor-item visuals, nearest-interactable query (reads BUILDERS automatically -> new weapons appear as floor items with no change)
+- public/js/weapons.js   WeaponRig (meshes/anim) + FX (tracers, impacts, debris, pooled muzzle lights); **buildSMG, buildSniper**
+- public/js/character.js Blocky rig, weapon mount, animations (lazy-creates one WeaponRig per weapon id)
+- public/js/audio.js     Procedural WebAudio (no asset files); **new: smg/sniper shots, bolt, scope, rare chime, streak sting, round start/end**
+- tests/                 Dependency-free suites + stub modules (see section 7). `npm test`
+
+Two files are named weapons.js: shared/weapons.js (stats/logic) and public/js/weapons.js (meshes/FX).
+Naming trap: on the **server** `round()` is a number-rounding helper and the match state is the `match` object; on the **client** the variable `round` IS the match state.
+
+## 2. History (short)
+- **Phase 1**: Express + Socket.io, blocky characters, ramped arena, third-person camera, Source-style bhop physics, client-side prediction.
+- **Task 1**: Skill-based **manual** bhop. inp.jump is an edge (one press = one jump), 0.11 s jump buffer, a timed hop on the landing tick gets x1.03 up to SOFT_CAP 16, otherwise friction applies immediately. Space and wheel-down both jump.
+- **Phase 2**: Server-authoritative hitscan (lag-compensated), 3 archetypes (pistol/AR/shotgun), ADS, recoil, tracers, hit markers, damage numbers, kill feed, scoreboard, death cam, procedural audio.
+- **Phase 3 + cleanup**: server-synced loot crates, rarity, hotbar, pickups, point-blank/corner-peek fix, performance cleanup (section 3).
+- **Phase 4 (this state)**: SMG + marksman rifle, 5-min / 15-kill rounds with podium + full reset, kill-streak banners, rare-weapon chime, top-edge loot compass (section 4).
+
+## 3. Phase 3 behaviour that MUST stay intact (unchanged in Phase 4)
+### 3.1 Point-blank / corner-peek fix
+Bullets start at the weapon muzzle; long guns put it ~2.2 m ahead of the player. If the aim point is not clearly ahead of the muzzle (aimHit.t <= muzzleAhead + 0.25) the client fires straight down the crosshair ray from the eye-depth camera point. Both sides call shared `resolveOrigin(o, eye)` (max 3.2 m from the eye and reachable through the world, else the eye) so prediction and authority can never disagree. The client never predicts blood on players: blood comes from the server `hit` event. Tracers and world impacts are predicted.
+**Constraint for new weapons: muzzle must stay < ~2.5 m from the eye (mount scale 1.3 + 0.66 offset). Sniper muzzle is 1.43 m from the grip = ~2.5 m. Do not make a longer gun without raising MAX_ORIGIN_DIST in shared/combat.js.**
+### 3.2 Loadout / hotbar
+startingLoadout() = [Common pistol, null, null]; slots may be null (empty hands, "Unarmed"). 1/2/3 swap, wheel-up cycles, E interact, G drop, wheel-down = jump.
+### 3.3 Loot (server/index.js "loot" section)
+- **6 crates** (tower roof (0,6,0), corner platforms (-42,4,-42) & (42,4,42), sky-bridge end (-7,8,-48) = tier 1 "hot"; ground (0,0,-40) & (0,0,40) = tier 0). Open by walking within 1.7 m or E within 3 m. Respawn 30-45 s.
+- Contents: 1 weapon always + 1 consumable (guaranteed tier 1, 45 % tier 0). **MAX_LOOT = 35** (oldest evicted), **CRATE_TTL_MS = 35000**, **DROP_TTL_MS = 25000**. Rarity weights per tier unchanged (tier 0 = 55/28/13/4, tier 1 = 25/38/26/11).
+- Weapons need E (reach 2.6 m); full inventory swaps with the weapon in hand. Consumables auto-pickup within 1.4 m only if useful. On death everything except the Common pistol drops (+35 % shield/medkit).
+### 3.4 Performance rules (do not regress)
+**Zero additive glow meshes** on crates/loot/pads (no beams, rings, trims, launch columns) and **zero runtime Three.js lights** (muzzle flashes use a fixed pool of 3 PointLights created once in FX). Phase 4 adds **no meshes to the scene and no lights**: the compass is a 2D canvas, the scope/podium/streak/timer are DOM. The only additive things in weapon code are the pre-existing muzzle flash sprite and tracers. SMG/sniper shell casings use shared cached geometries (SHELL_GEO) instead of allocating per shot.
+
+## 4. Phase 4: what was built and how it works
+
+### 4.1 Weapons (shared/weapons.js + public/js/weapons.js)
+| | dmg | head x | cooldown | mag/reserve | reload | spread base/move/air | falloff start-end (min) | range | ADS fov | notes |
+|---|---|---|---|---|---|---|---|---|---|---|
+| pistol | 24 | 2.0 | 0.16 | 12/60 | 1.0 | .12/.9/1.6 | 25-70 (.6) | 220 | 62 | unchanged |
+| ar | 19 | 1.8 | 0.092 | 30/120 | 2.0 | .45/1.8/3.0 | 30-90 (.65) | 260 | 54 | unchanged |
+| shotgun | 11 x8 | 1.5 | 0.85 | 6/30 | .45+.38/shell | 3.2/1.0/2.0 | 8-30 (.25) | 80 | 66 | unchanged |
+| **smg** | 15 | 1.4 | **0.06** (~1000 RPM, 250 DPS vs AR 207) | 30/120 | **1.35** | **.30 / .55 / .90** (perShot .12, max 1.2) | **14-48 (.30)** steep | 160 | 62 | auto, tracer #9be7ff. Air spread at 16 m/s is only ~2.0 deg (AR 6.2) = made for b-hopping. 15 -> 10 -> 5 dmg at 10/30/100 m |
+| **sniper** | **72** | **2.5** (head 180, kills through full 100 HP + 50 shield on every rarity) | **1.3** | 5/20 | 2.6 | .25 / 3.5 / 5.0 | 80-220 (.85) | **400** | **22** | semi-auto bolt, `scope: true`, `pump: true`, tracer #a8f0ff. Scoped+still ~0.13 deg; moving at 8 m/s unscoped ~3.5 deg |
+Names: "Submachine Gun", "Marksman Rifle". Rarity multipliers apply as before (Rare sniper body 83, Epic 94, Legendary 108).
+**LOOT.weaponWeights = { pistol 22, ar 28, shotgun 22, smg 18, sniper 10 }** (sum 100; sniper is the rarest archetype). Verified by 20k-roll sampling.
+**Stat flags used by client:** `scope` (sniper only) -> scope camera/overlay; `pump` -> plays a cycle sound after each shot (shotgun pump, sniper bolt via `cycleSfx` in main.js, local and remote).
+**Models** (public/js/weapons.js `buildSMG`, `buildSniper`, registered in `BUILDERS`): same builder contract as the old three, origin = right-hand grip, barrel -Z, returns `{ group, muzzle, eject, mag, slide|pump, slideTravel|pumpTravel, trim:[mats], ejectType, ejectOnFire }`. SMG: vented shroud, vertical foregrip, folding wire stock, long straight mag, mini red-dot, visible bolt. Sniper: long fluted barrel + brake, scope (tube/bell/eyepiece/turrets/rings/glass lens), cheek-riser stock, folded bipod, side bolt handle (**reuses the shotgun `pump` animation slot as the bolt**; ejects a brass 'rifle' casing mid-cycle), box mag. Rarity trim strips are in `trim[]` as before. Flash size per weapon is in `FLASH_SCALE`.
+
+### 4.2 Scope system (sniper RMB)
+- main.js `scopeK` eases toward `adsK` only when the held weapon's stats have `scope`. In `updateCamera` the shoulder offset and follow distance are multiplied by `(1 - scopeK*0.97)`, so the camera slides to the eye (never exactly 0 to avoid divide-by-zero) and the character hides itself (existing `camDist > 1.1` rule).
+- `updateScopeOverlay()` shows `#scope` when `scopeK > 0.82 && !dead && roundLive()`: black mask with circular lens, fine reticle, thick posts, mil ticks, red centre dot; hides the normal crosshair (`#cross` visibility) and plays a tick. Opacity fades in over scopeK 0.82-0.94.
+- Mouse sensitivity already scales by `camera.fov / 75` (so 22 deg fov = ~0.29x). Shots still go through `tryFire`'s existing camera-ray logic, so no combat code changed; the server only sees `ads: true` (adsK > 0.6) and applies the existing ADS spread multiplier (0.5).
+
+### 4.3 Match rounds (server/index.js, "match rounds" + "round flow" sections)
+State: `match = { n, phase: 'live'|'ended', endsAt, intermissionEnds, result }`; constants in shared `MATCH` = `{ roundMs 300000, killLimit 15, intermissionMs 8000, multiWindowMs 4000 }`.
+- **Live**: ends when `now >= endsAt` (checked in the 20 Hz main loop) or a kill makes `killer.kills >= killLimit` (checked at the end of `eliminate`, after kill/died/scores/streak events are emitted).
+- **endRound(reason 'kills'|'time')**: ranks players by kills desc, deaths asc; `podium` = top 3 `{id,name,color,kills,deaths}`; `draw = nobody has a kill` (no winner); stores `match.result = { n, reason, draw, winnerId, podium }`; emits `roundEnd` (= roundInfo()) + `scores`.
+- **Intermission (8 s)**: server **blocks** handleFire, interact (crate/pickup), dropWeapon, crate walk-open and consumable auto-pickup. Movement, reload, weapon switching and normal respawn timers still work. Client mirrors this: `tryFire` and the E prompt are gated on `roundLive()`, scope overlay hides.
+- **startRound()** (automatic at `intermissionEnds`): n++, new `endsAt`; removes **all** floor loot (one `lootGone` each); closes **all 6 crates** (`crateState {open:false}` for those that were open, `respawnAt = 0`); for every player zeroes kills/deaths/streak/multi/lastCombat, `resetLife` (starter pistol, 100 HP, 50 shield) and `respawnPlayer` onto **distinct shuffled spawn points** (round-robin over the 8 spawns); emits `roundStart` + `scores`. `respawnPlayer()` is the shared helper that also does normal 3 s respawns.
+- **Empty server** holds the clock (`endsAt` is pushed forward every tick while no players), so the first joiner always gets a full 5:00. A player joining during intermission gets `init.round` with `phase:'ended'` + `result`, so their client shows the podium with the live countdown.
+- Ties: broken by fewer deaths, then insertion order. Time-limit rounds with equal kills+deaths therefore pick the earlier-joined player (no shared-win logic).
+
+### 4.4 Kill streaks (server decides, client styles)
+Tracked per player: `streak` (kills since last death) and `multi` (kills chained within `multiWindowMs` = 4 s). `streakTier()`: streak 5 -> `rampage`; streak 8, 11, 14 -> `unstoppable`; else multi 2 -> `double`, multi 3 -> `triple` (4th+ chained kill has no banner by design). Streak tiers win over multi tiers when both apply. Death zeroes both. Event `streak {id,name,tier,label,streak,multi}` is broadcast to **everyone**: own banner is large with a coloured tier + "N kill streak" sub-line for rampage/unstoppable + a WebAudio sting; other players' streaks show as a small "Name - Label" line. Max 3 banners stacked. Labels live in shared `STREAK_LABELS`.
+
+### 4.5 Rare-weapon chime
+`lootSpawn` handler in main.js: if the item is a weapon of rarity epic/legendary, we are alive, within 45 m (3D), not our own drop (`!d.from && dist < 1.6`) and >= 400 ms since the last chime -> `SFX.rare(rarity, volume by distance)`. Epic = 2 soft sine notes, Legendary = 4-note rising shimmer, deliberately quiet (gain 0.11). Includes other players' death drops. The initial `init` loot list never chimes.
+
+### 4.6 Compass (public/js/main.js `drawCompass`, canvas `#compass`)
+- 440 px (max) x 36 px canvas, hi-dpi aware (`sizeCompass()` on join and resize), drawn every frame (tiny).
+- Conventions: **North = world -Z, East = +X** (matches yaw 0 looking down -Z; turning right lowers yaw). Heading (deg clockwise from N) = `-yaw`. Bearing to a point = `atan2(dx, -dz)`. Visible window is +-90 deg; letters N/E/S/W (N red), ticks every 15 deg, longer at 45 deg.
+- Markers = **closed crates only** (`loot.crates` where `!open`): cyan diamond for tier 0, gold (#ffcc33) for tier 1. Outside the window the marker pins to the edge as a half-transparent chevron. The nearest closed crate also shows distance in metres with a height hint (up/down triangle when > 2.5 m above/below you). Opened crates vanish from the compass and reappear when `crateState{open:false}` arrives (respawn or round reset).
+- Gold = tier-1 hot crates: the colour comes from `c.data.tier`, so new crates in shared/map.js automatically show.
+
+### 4.7 HUD layout (index.html)
+`#top` stack (top centre): `#roundhud` (Round N, mm:ss timer that turns red + pulses in the last 30 s, leader line "★ Name 7 / 15 · You 4", or "First to 15 kills" when nobody scored) over `#compass`. `#msg` toast moved down to top:104px to clear it. `#streak` banners at 19 % height. `#scope` below the HUD widgets; `#roundend` overlay is **after** `#death` in DOM so it paints above the death screen. Player names are always inserted with `textContent` (never innerHTML).
+
+## 5. Protocol (server <-> client)
+Client -> server: join, state(30 Hz), fire{o,d,seed,t,ads}, reload, switch{slot}, interact{k:'crate'|'loot', id}, dropWeapon, unstuck, timeSync(ack), ping. (unchanged)
+Server -> client: init{..., crates[], loot[], **round**}, playerJoined, playerLeft, snapshot(20 Hz), correct, shot, hit, hurt, kill, died, respawn, ammo, reloadStart, weapon{id,w,r}, inv{weapons,slot,keepState?}, vitals{hp,shield}, crateState{id,open}, lootSpawn{...,from}, lootGone{id}, scores, toast, plus **new**:
+- `roundEnd` / `roundStart` payload = roundInfo: `{ n, phase, endsAt, intermissionEnds, timeLimit, killLimit, result }` (`result` only when ended: `{ n, reason, draw, winnerId, podium[] }`). `endsAt` / `intermissionEnds` are **server-clock ms**; the client compares with `serverNow()` (offset kept by timeSync).
+- `streak { id, name, tier, label, streak, multi }`.
+Round reset also reuses existing events: one `respawn` per player, `lootGone` per floor item, `crateState{open:false}`.
+Movement is still client-predicted with speed/bounds sanity checks; only combat, loot and match flow are authoritative.
+
+## 6. Tuning cheat sheet
+- Round length / kill limit / intermission / multi window: shared/weapons.js `MATCH`.
+- Streak thresholds: server `streakTier()`; labels: shared `STREAK_LABELS`; banner CSS: `#streak` in index.html.
+- Weapon stats: shared/weapons.js `WEAPONS` (+ `smgPattern` recoil); spawn odds: `LOOT.weaponWeights` / `rarityWeights`.
+- Scope look: `#scope` CSS (lens radius = 33 vmin); scope threshold `0.82` in `updateScopeOverlay`; camera blend `0.97` in `updateCamera`.
+- Chime range/cooldown: `lootSpawn` handler (45 m, 400 ms); sounds: audio.js `rare`.
+- Compass window `half = 90` in `drawCompass`.
+- Loot caps/TTLs (Phase 3, keep): server MAX_LOOT 35, CRATE_TTL_MS 35000, DROP_TTL_MS 25000, crates 6.
+
+## 7. Testing
+Run `npm test` (no install needed; uses tests/stubs). Suites:
+1. **server-rounds**: the real server/index.js against stub express/socket.io, fake clock, fake clients. Verifies: init carries round info; headshot kills; Double -> Triple on quick kills; slow kills never chain; Rampage@5, Unstoppable@8/11/14; round ends at 15 kills with a correct top-3 podium and 8 s intermission; no damage/shots during intermission; reset (2nd round): fresh 5:00 clock, every player respawned on 4 distinct spawns with pistol + full vitals, scores zeroed; crate opens by walking, then floor loot cleared (lootGone) and crate closed again on reset; round ends by time limit with correct winner; zero-kill round = draw; empty server holds the clock.
+2. **hud**: extracts the "Phase 4 HUD" block and streak handler from main.js and runs them in a `vm` with a fake DOM. Verifies timer text/low-time class, leader line, podium order/winner text/countdown, overlay hide on new round, streak banners (own/other, cap 3), scope overlay show/hide incl. intermission, compass geometry (N/E labels, 90 deg window, nearest-crate distance + height hint, a crate due East is centred when facing East, hi-dpi backing store).
+3. **rig**: builds all 5 WeaponRigs against stub three, runs draw/fire/reload animation ticks and checks muzzle/eject/trim/mag and casing type (sniper = 'rifle').
+Also: `node --check` on every .js file in server/, shared/, public/js/, tests/.
+**NOT done (no browser/GPU in the build environment): a real browser playtest of Phase 4.** Unverified by eye: SMG/sniper model proportions and how they sit in the character's hands, scope overlay look, scoped camera feel, compass legibility, podium styling, banner animation. Do this first (section 8).
+
+## 8. Next steps
+Immediate (first thing next session): browser playtest with 2 windows and `/?nolock` available for headless (see gotchas). Check: SMG/sniper in hand + as floor items + on remote players; RMB scope with the sniper (camera at eye, body hidden, reticle centred on the real hit point); compass markers pointing at the correct crates (walk toward one; rotate 360 deg); chime when a crate opens near you; end a round with `MATCH.killLimit` temporarily set to 2 and `roundMs` to 30000; confirm reset leaves exactly 6 closed crates and no loot.
+Phase 5 candidates:
+- Server-authoritative movement (input replay + reconciliation) so speed hacks are impossible (clients are still trusted within limits).
+- Match flow extras: lobby / name persistence, warm-up, map vote, per-round MVP stats, shared-win handling for exact ties, scoreboard column for streak.
+- Sniper polish: scope sway/breath hold, scope glint warning for other players, thicker/longer tracer, penetration.
+- More consumables, armor regen, throwables, a 6th archetype (DMR/LMG) via the recipe below.
+- Crate respawn timers / open state on the compass (currently only closed crates are shown).
+- Angled surf ramps and verticality (needs collision work, gotcha 5). Snapshot-buffer interpolation, bandwidth reduction, anti-cheat on fire.
+
+### Recipe: add a weapon archetype
+1. shared/weapons.js: add an entry to `WEAPONS` (copy the field set of an existing one) and a weight in `LOOT.weaponWeights`. 2. public/js/weapons.js: write `buildX()` returning the contract in 4.1, register in `BUILDERS`, add a `FLASH_SCALE` entry. 3. audio.js `SFX.shot` branch (falls back to the shotgun sound otherwise). 4. If it has a pump/bolt cycle set `pump: true` (+ `cycleSfx` mapping in main.js if it needs a custom sound). 5. Keep the muzzle < ~2.5 m from the grip x1.3. 6. Add it to tests/rig.test.mjs automatically (it iterates WEAPONS). Loot visuals, hotbar names, kill feed, rarity trim and remote rendering need no further changes.
+
+## 9. Gotchas
+1. Headless Chromium + pointer lock collapses frame rate: use /?nolock (TEST_MODE). Then call __bf.setView(0,0) first. Debug handle: window.__bf (me, remotes, inv, slot, hp, loot, crates, socket, camera, scene, fx, **round, scopeK**).
+2. Camera is 0.7 m right of the player (0.9 when ADS). In tests stand 0.7 m left of the target's centre line. When scoped the camera is at the eye.
+3. Start the server detached in sandboxes (setsid), or it dies with the shell.
+4. Wheel-down = jump, wheel-up = swap weapon (throttled 160 ms).
+5. Ramps must stay axis-aligned (dir 0..3). Angled/surf ramps need new collision in BOTH shared/movement.js and shared/combat.js.
+6. Items scattered around a crate use radius 1.1 m; keep crates >= 3 m from platform edges.
+7. Server lag-comp history is recorded on state messages (1 s window, rewind clamped to 400 ms).
+8. Shield/HP do not regenerate; only consumables restore them.
+9. FX.addDrop in public/js/weapons.js is unused (kept for reference).
+10. Remote-player interpolation is exponential smoothing, not a snapshot buffer.
+11. **(Phase 4)** The map has solid geometry in unexpected places for tests: (0,0,10) is inside the tower's south ramp. The open corridor x=50, z in [-20, 0] is clear (used by the server test).
+12. **(Phase 4)** Match/round state is server clock time. If you add a new HUD clock use `serverNow()`, not `Date.now()`.
+13. **(Phase 4)** During intermission players can still move and respawn; only shooting, looting and dropping are blocked. A player who is dead when the round ends is respawned by the reset.
+14. **(Phase 4)** `wstats()` in main.js is memoised per `id:rarity`; never mutate the returned object.
+15. **(Phase 4)** Pistol mag is 12: scripted tests need `reload` between kills.
+
+## 10. Original spec (condensed)
+- Rarity: Common 1.0x; Rare #3b82f6 1.15x dmg +10 % rate -10 % recoil; Epic #a855f7 1.30x +15 % -20 % +25 % mag; Legendary #eab308 1.50x +20 % -30 % +40 % mag + gold trim/tracer tint.
+- Crates: 6 pads, E or walk-through opens with lid animation, drops 1 weapon + optional consumable, respawn 30-45 s server timer.
+- Hotbar: spawn with Common pistol in slot 1; up to 3 weapons; 1/2/3 or scroll to swap; E pick up/swap; G drop current.
+- Arena: procedural textures, emissive jump-pad chevrons, better sky/fog, angled bhop/surf ramps chaining platforms (only axis-aligned chaining + sky bridge done so far).
+- Phase 4 brief: SMG (fast, tight hipfire for b-hopping, steep falloff), Marksman rifle (high damage/headshot, slow, deep ADS scope overlay); 5 min / 15 kill rounds with timer, leader, 8 s podium then full reset; streak banners; WebAudio chime for Epic/Legendary nearby; top-edge compass with cyan (normal) / gold (hot) crate markers.

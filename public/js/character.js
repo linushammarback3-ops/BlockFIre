@@ -1,0 +1,144 @@
+import * as THREE from 'three';
+import { WeaponRig } from './weapons.js';
+import { RARITY } from '/shared/weapons.js';
+
+const lambert = (c) => new THREE.MeshLambertMaterial({ color: c });
+
+function nameSprite(text) {
+  const cv = document.createElement('canvas');
+  cv.width = 256; cv.height = 64;
+  const g = cv.getContext('2d');
+  g.font = 'bold 34px "Trebuchet MS", sans-serif';
+  g.textAlign = 'center';
+  g.lineWidth = 6; g.strokeStyle = 'rgba(0,0,0,.8)';
+  g.strokeText(text, 128, 44);
+  g.fillStyle = '#fff';
+  g.fillText(text, 128, 44);
+  const sp = new THREE.Sprite(new THREE.SpriteMaterial({ map: new THREE.CanvasTexture(cv), transparent: true }));
+  sp.scale.set(1.8, 0.45, 1);
+  sp.position.y = 2.25;
+  return sp;
+}
+
+export function createCharacter(colorHex, name = null, fx = null) {
+  const root = new THREE.Group();
+  const rig = new THREE.Group();
+  rig.scale.setScalar(0.9);
+  root.add(rig);
+
+  const body = lambert(colorHex);
+  const dark = lambert(new THREE.Color(colorHex).multiplyScalar(0.55));
+  const skin = lambert('#f1c27d');
+  const metal = lambert('#2b2f36');
+
+  const box = (w, h, d, mat, x, y, z, parent = rig) => {
+    const m = new THREE.Mesh(new THREE.BoxGeometry(w, h, d), mat);
+    m.position.set(x, y, z);
+    m.castShadow = true;
+    parent.add(m);
+    return m;
+  };
+
+  box(0.7, 0.8, 0.4, body, 0, 1.2, 0);                 // torso
+  const head = new THREE.Group();
+  head.position.set(0, 1.6, 0);
+  rig.add(head);
+  box(0.42, 0.42, 0.42, skin, 0, 0.22, 0, head);
+  box(0.46, 0.12, 0.46, dark, 0, 0.42, 0, head);       // cap
+  box(0.34, 0.08, 0.05, metal, 0, 0.26, -0.22, head);  // visor
+
+  const makeLimb = (x, y, w, h, mat) => {
+    const pivot = new THREE.Group();
+    pivot.position.set(x, y, 0);
+    rig.add(pivot);
+    box(w, h, w, mat, 0, -h / 2, 0, pivot);
+    return pivot;
+  };
+  const legL = makeLimb(-0.18, 0.8, 0.3, 0.8, dark);
+  const legR = makeLimb(0.18, 0.8, 0.3, 0.8, dark);
+  const armL = makeLimb(-0.5, 1.5, 0.25, 0.75, body);
+  const armR = makeLimb(0.5, 1.5, 0.25, 0.75, body);
+  box(0.26, 0.2, 0.26, skin, 0, -0.75, 0, armL);
+  box(0.26, 0.2, 0.26, skin, 0, -0.75, 0, armR);
+
+  // Weapon mount: rides on a shoulder-height pivot that follows aim pitch. Arms angle inward to grip it.
+  const aim = new THREE.Group();
+  aim.position.set(0, 1.5, 0);
+  rig.add(aim);
+  const mount = new THREE.Group();
+  mount.position.set(0.1, -0.03, -0.66);
+  mount.scale.setScalar(1.3);
+  aim.add(mount);
+  const rigs = {};
+  let cur = null, curId = null;
+  let curRar = null;
+  const _w = new THREE.Vector3();
+
+  if (name) root.add(nameSprite(name));
+
+  let phase = 0;
+  let crouchK = 0, deadK = 0, dead = false;
+
+  const nameplate = root.children.find((c) => c.isSprite);
+
+  return {
+    group: root,
+    get weaponRig() { return cur; },
+    setWeapon(id, rarity = 'common', drawTime = 0.3) {
+      if (!fx) return;
+      if (!id) { if (cur) cur.group.visible = false; cur = null; curId = null; curRar = null; return; }   // empty hands
+      if (id === curId) {                                  // same weapon, maybe a different rarity: recolour only
+        if (rarity !== curRar && cur) { cur.setRarityColor(RARITY[rarity].color); curRar = rarity; }
+        return;
+      }
+      curRar = rarity;
+      if (cur) cur.group.visible = false;
+      if (!rigs[id]) { rigs[id] = new WeaponRig(id, fx); mount.add(rigs[id].group); }
+      cur = rigs[id]; curId = id;
+      cur.group.visible = !dead;
+      cur.setRarityColor(RARITY[rarity].color);
+      cur.draw(drawTime);
+    },
+    fire() { if (cur) cur.fire(); },
+    reload(dur) { if (cur) cur.reload(dur); },
+    cancelReload() { if (cur) cur.cancelReload(); },
+    setDead(d) {
+      dead = d;
+      if (cur) cur.group.visible = !d;
+      if (nameplate) nameplate.visible = !d;
+    },
+    muzzleWorld(out) {
+      root.updateMatrixWorld(true);
+      return cur ? cur.muzzle.getWorldPosition(out) : out.set(root.position.x, root.position.y + 1.4, root.position.z);
+    },
+    // s: { x,y,z,yaw,pitch,speed,grounded,crouch }
+    update(s, dt) {
+      root.position.set(s.x, s.y, s.z);
+      root.rotation.y = s.yaw;
+      const k = 1 - Math.exp(-14 * dt);
+
+      deadK += ((dead ? 1 : 0) - deadK) * (1 - Math.exp(-9 * dt));
+      rig.rotation.x = -deadK * (Math.PI / 2);
+      rig.position.y = deadK * 0.22;
+
+      crouchK += ((s.crouch ? 1 : 0) - crouchK) * k;
+      rig.scale.y = 0.9 - 0.2 * crouchK;
+
+      if (!s.grounded) {
+        legL.rotation.x += (0.7 - legL.rotation.x) * k;
+        legR.rotation.x += (-0.5 - legR.rotation.x) * k;
+      } else {
+        const amp = Math.min(s.speed / 8, 1);
+        phase += s.speed * dt * 1.5;
+        const sw = Math.sin(phase) * 0.95 * amp;
+        legL.rotation.x += (sw - legL.rotation.x) * k;
+        legR.rotation.x += (-sw - legR.rotation.x) * k;
+      }
+      head.rotation.x = s.pitch * 0.7;
+      aim.rotation.x = s.pitch;
+      armL.rotation.set(Math.PI / 2 + s.pitch, 0, 0.85);   // left hand reaches the handguard
+      armR.rotation.set(Math.PI / 2 + s.pitch, 0, -0.5);   // right hand on the grip
+      if (cur) cur.update(dt);
+    },
+  };
+}
