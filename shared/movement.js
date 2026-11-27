@@ -14,11 +14,11 @@ export const C = {
   GROUND_ACCEL: 10,
   FRICTION: 6,
   STOP_SPEED: 2,
-  AIR_ACCEL: 14,
-  AIR_CAP: 0.9,           // Source "30 units" wish-speed cap in air: the heart of air strafing
+  AIR_ACCEL: 24,
+  AIR_CAP: 1.4,           // Source "30 units" wish-speed cap in air: the heart of air strafing
   GRAVITY: 25,
   JUMP_SPEED: 8.5,
-  BHOP_BOOST: 1.03,       // small boost per successful bhop
+  BHOP_BOOST: 1.06,       // small boost per successful bhop
   SOFT_CAP: Infinity,     // uncapped bhop speed
   JUMP_BUFFER: 0.11,      // base grace window (s) at normal run speed
   JUMP_BUFFER_MIN: 0.025, // minimum grace window (s) at extreme speeds
