@@ -26,7 +26,7 @@ app.get('/health', (_req, res) => res.send('ok'));
 
 // ---------------- tuning ----------------
 const TICK_RATE = 20;             // snapshots per second
-const MAX_H_SPEED = 45;           // generous movement sanity limits
+const MAX_H_SPEED = 150;           // generous movement sanity limits
 const MAX_UP_SPEED = 30;
 const MAX_HP = 100, MAX_SHIELD = 50;
 const RESPAWN_MS = 3000;

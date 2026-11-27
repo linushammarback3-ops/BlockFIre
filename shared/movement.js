@@ -1,4 +1,4 @@
-// Source-engine-style movement: ground friction, air strafing, SKILL-BASED manual bhop, soft speed cap.
+// Source-engine-style movement: ground friction, air strafing, SKILL-BASED manual bhop, uncapped speed.
 // Pure functions, no dependencies, so the same code can run on the client (prediction)
 // and later on the server (authoritative validation).
 import { MAP } from './map.js';
@@ -8,19 +8,20 @@ export const C = {
   RADIUS: 0.4,
   STAND_H: 1.8,
   CROUCH_H: 1.1,
-  STEP: 0.55,          // max step-up (also lets us walk up ramps)
+  STEP: 0.55,             // max step-up (also lets us walk up ramps)
   RUN_SPEED: 8,
   CROUCH_SPEED: 4,
   GROUND_ACCEL: 10,
   FRICTION: 6,
   STOP_SPEED: 2,
   AIR_ACCEL: 14,
-  AIR_CAP: 0.9,        // Source "30 units" wish-speed cap in air: the heart of air strafing
+  AIR_CAP: 0.9,           // Source "30 units" wish-speed cap in air: the heart of air strafing
   GRAVITY: 25,
   JUMP_SPEED: 8.5,
-  BHOP_BOOST: 1.03,    // small boost per successful bhop...
-  SOFT_CAP: 16,        // ...until this speed; above it we bleed speed slowly
-  JUMP_BUFFER: 0.11,   // grace window (s): a jump press this long BEFORE touchdown still counts
+  BHOP_BOOST: 1.03,       // small boost per successful bhop
+  SOFT_CAP: Infinity,     // uncapped bhop speed
+  JUMP_BUFFER: 0.11,      // base grace window (s) at normal run speed
+  JUMP_BUFFER_MIN: 0.025, // minimum grace window (s) at extreme speeds
   SPRINT_MULT: 1.35,
   SPRINT_MAX: 1.8,
   SPRINT_RECHARGE: 0.6,
@@ -30,8 +31,6 @@ export const C = {
 };
 
 export function createPlayerState(x = 0, y = 0, z = 0) {
-  // jumpBuf: seconds left on a buffered jump press. groundTicks: consecutive ticks spent on the ground
-  // (0 = we only just landed). hops: current successful-bhop streak (HUD feedback only).
   return { x, y, z, vx: 0, vy: 0, vz: 0, grounded: false, crouch: false, jumpBuf: 0, groundTicks: 0, hops: 0, sprint: 1.0, sliding: false };
 }
 
@@ -77,16 +76,12 @@ function accelerate(p, wx, wz, wishSpeed, accel, cap, dt) {
   p.vz += wz * a;
 }
 
-// input: { fwd: -1..1, right: -1..1, jump: bool, crouch: bool, yaw: radians }
-// jump is an EDGE: true only for the single tick in which Space / wheel-down was pressed. Holding the
-// key must NOT keep it true (the client is responsible for that). Each press is buffered for
-// C.JUMP_BUFFER seconds, so pressing slightly before touchdown still jumps on the first grounded tick.
 export function stepPlayer(p, inp, dt = C.TICK) {
+  const curSp = Math.hypot(p.vx, p.vz);
   if (inp.crouch && !p.crouch && p.grounded && !p.sliding) {
-    const sp0 = Math.hypot(p.vx, p.vz);
-    if (sp0 > C.RUN_SPEED * 1.05) {
+    if (curSp > C.RUN_SPEED * 1.05) {
       p.sliding = true;
-      const k = Math.min(C.SOFT_CAP, sp0 * C.SLIDE_BOOST) / sp0;
+      const k = Math.min(C.SOFT_CAP, curSp * C.SLIDE_BOOST) / curSp;
       p.vx *= k; p.vz *= k;
     }
   }
@@ -106,12 +101,13 @@ export function stepPlayer(p, inp, dt = C.TICK) {
   else p.sprint = Math.min(1, p.sprint + C.SPRINT_RECHARGE * dt);
   const wishSpeed = wl > 0 ? (p.crouch ? C.CROUCH_SPEED : C.RUN_SPEED * (sprinting ? C.SPRINT_MULT : 1)) : 0;
 
-  if (inp.jump) p.jumpBuf = C.JUMP_BUFFER;            // discrete press -> (re)arm the grace window
+  if (inp.jump) {
+    const speedFactor = Math.max(0, (curSp - C.RUN_SPEED) / 24);
+    p.jumpBuf = Math.max(C.JUMP_BUFFER_MIN, C.JUMP_BUFFER * (1 - speedFactor));
+  }
 
   if (p.grounded) {
     if (p.jumpBuf > 1e-4) {
-      // Jump executes BEFORE friction, so no friction is applied on this tick.
-      // groundTicks === 0 means we jumped on the very first grounded tick = a timed bhop.
       const timedHop = p.groundTicks === 0;
       p.vy = C.JUMP_SPEED;
       p.grounded = false;
@@ -119,14 +115,13 @@ export function stepPlayer(p, inp, dt = C.TICK) {
       const sp = Math.hypot(p.vx, p.vz);
       if (timedHop) {
         p.hops++;
-        if (sp > 0.1 && sp < C.SOFT_CAP) {            // BHOP_BOOST only on a successful hop, up to SOFT_CAP
+        if (sp > 0.1 && sp < C.SOFT_CAP) {
           const k = Math.min(C.SOFT_CAP, sp * C.BHOP_BOOST) / sp;
           p.vx *= k; p.vz *= k;
         }
-      } else p.hops = 0;                               // plain jump from a standstill / after friction: no boost
+      } else p.hops = 0;
       p.groundTicks = 0;
     } else {
-      // Missed the window (or just walking): normal ground friction right away -> speed decays to run speed.
       p.groundTicks++;
       p.hops = 0;
       const sp = Math.hypot(p.vx, p.vz);
@@ -140,7 +135,7 @@ export function stepPlayer(p, inp, dt = C.TICK) {
   }
   if (!p.grounded) {
     p.groundTicks = 0;
-    accelerate(p, wx, wz, wishSpeed, C.AIR_ACCEL, C.AIR_CAP, dt); // air strafing
+    accelerate(p, wx, wz, wishSpeed, C.AIR_ACCEL, C.AIR_CAP, dt);
     p.vy -= C.GRAVITY * dt;
     const sp = Math.hypot(p.vx, p.vz);
     if (sp > C.SOFT_CAP) { const k = (sp - (sp - C.SOFT_CAP) * 1.5 * dt) / sp; p.vx *= k; p.vz *= k; }
@@ -165,12 +160,12 @@ export function stepPlayer(p, inp, dt = C.TICK) {
     }
   }
   const g = surfaceHeight(p.x, p.z, p.y + C.STEP);
-  if (p.vy <= 0 && ny <= g + (p.grounded ? 0.35 : 0)) { // snap to ground / down ramps
+  if (p.vy <= 0 && ny <= g + (p.grounded ? 0.35 : 0)) {
     p.y = g; p.vy = 0; p.grounded = true;
   } else {
     p.y = ny; p.grounded = false;
   }
   if (!p.grounded) p.sliding = false;
-  p.jumpBuf = Math.max(0, p.jumpBuf - dt);              // grace window runs down every tick
+  p.jumpBuf = Math.max(0, p.jumpBuf - dt);
   return p;
 }
