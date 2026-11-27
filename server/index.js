@@ -70,15 +70,14 @@ function scoreboard() {
 
 function resetLife(p) {
   p.hp = MAX_HP; p.shield = MAX_SHIELD; p.dead = false;
-  p.weapons = startingLoadout(); p.slot = 0;
-  p.reloadEnd = 0; p.nextFire = 0; p.burst = 0; p.lastShot = 0;
+  p.weapons = startingLoadout(); p.slot = 0; p.heal = null; p.dmgLog = [];
+  p.reloadEnd = 0; p.nextFire = 0; p.burst = 0; p.lastShot = 0; p.nextHeal = 0;
 }
 
-// Teleports a (freshly reset) player to spawn point `s` and tells their client to respawn. Used by normal respawns and round resets.
 function respawnPlayer(p, s) {
   p.epoch++; p.lastT = now(); p.history.length = 0;
   p.state = { ...p.state, x: s.x, y: s.y, z: s.z, vx: 0, vy: 0, vz: 0 };
-  io.to(p.id).emit('respawn', { x: s.x, y: s.y, z: s.z, epoch: p.epoch, hp: p.hp, shield: p.shield, weapons: weaponInfo(p), slot: p.slot });
+  io.to(p.id).emit('respawn', { x: s.x, y: s.y, z: s.z, epoch: p.epoch, hp: p.hp, shield: p.shield, weapons: weaponInfo(p), slot: p.slot, heal: p.heal });
 }
 
 function teleport(p, s, socket) {
@@ -123,7 +122,7 @@ function openCrate(c, p) {
   const a0 = Math.random() * Math.PI * 2;
   items.forEach((it, i) => {
     const a = a0 + (i / items.length) * Math.PI * 2;
-    spawnLoot(it, c.x + Math.cos(a) * 1.1, c.y, c.z + Math.sin(a) * 1.1, CRATE_TTL_MS, [c.x, c.y + 0.6, c.z]);
+    spawnLoot(it, c.x + Math.cos(a) * 1.1, c.y, c.z + Math.sin(a) * 1.1, 180000, [c.x, c.y + 0.6, c.z]);
   });
   if (p) p.lastCombat = p.lastCombat || 0;
 }
@@ -148,21 +147,50 @@ function tryConsume(p, type) {
     }
     if (!any) return false;
     io.to(p.id).emit('inv', { weapons: weaponInfo(p), slot: p.slot, keepState: true });
+    io.to(p.id).emit('toast', `+ ${c.name}`);
+    return true;
   }
-  io.to(p.id).emit('vitals', { hp: p.hp, shield: p.shield });
+  io.to(p.id).emit('vitals', { hp: p.hp, shield: p.shield, heal: true });
   io.to(p.id).emit('toast', `+ ${c.name}`);
   return true;
 }
 
-function dropAt(p, w, ttl = DROP_TTL_MS) {
+function dropItem(p, l, ttl = DROP_TTL_MS) {
   const a = Math.random() * Math.PI * 2;
-  spawnLoot({ kind: 'weapon', w }, p.state.x + Math.cos(a) * 0.7, p.state.y, p.state.z + Math.sin(a) * 0.7, ttl, null);
+  spawnLoot(l, p.state.x + Math.cos(a) * 0.7, p.state.y, p.state.z + Math.sin(a) * 0.7, ttl, null);
+}
+const dropAt = (p, w, ttl = DROP_TTL_MS) => dropItem(p, { kind: 'weapon', w }, ttl);
+
+function pickupHeal(p, l) {
+  if (p.dead || !loot.has(l.id) || l.kind !== 'item' || l.type === 'ammo') return;
+  if (p.heal && p.heal.type === l.type) {
+    if (p.heal.n >= 3) { io.to(p.id).emit('toast', 'Heal stack is full'); return; }
+    removeLoot(l);
+    p.heal.n++;
+  } else {
+    const old = p.heal;
+    removeLoot(l);
+    if (old) for (let i = 0; i < old.n; i++) dropItem(p, { kind: 'item', type: old.type }, DROP_TTL_MS);
+    p.heal = { type: l.type, n: 1 };
+  }
+  io.to(p.id).emit('heal', { heal: p.heal });
+  io.to(p.id).emit('toast', `Picked up ${CONSUMABLES[l.type].name}`);
+}
+
+function useHeal(p) {
+  if (p.dead || !p.heal || !isLive()) return;
+  const t = now();
+  if (t < (p.nextHeal || 0)) return;
+  if (!tryConsume(p, p.heal.type)) { io.to(p.id).emit('toast', 'already full'); return; }
+  p.nextHeal = t + 700;
+  if (--p.heal.n <= 0) p.heal = null;
+  io.to(p.id).emit('heal', { heal: p.heal });
 }
 
 function pickupWeapon(p, l) {
   if (p.dead || !loot.has(l.id) || l.kind !== 'weapon') return;
   let slot = p.weapons.findIndex((w) => !w);
-  if (slot < 0) {                                   // inventory full: swap with the weapon in hand
+  if (slot < 0) {
     slot = p.slot;
     const old = p.weapons[slot];
     removeLoot(l);
@@ -194,23 +222,24 @@ function interact(p, d) {
     if (c && !c.open && dist2(p, c) < REACH_CRATE + 0.8 && Math.abs(s.y - c.y) < 3) openCrate(c, p);
   } else if (d.k === 'loot') {
     const l = loot.get(d.id | 0);
-    if (l && l.kind === 'weapon' && dist2(p, l) < REACH_WEAPON + 0.8 && Math.abs(s.y - l.y) < 3) pickupWeapon(p, l);
+    if (!l || dist2(p, l) >= REACH_WEAPON + 1.5 || Math.abs(s.y - l.y) >= 3) return;
+    if (l.kind === 'weapon') pickupWeapon(p, l);
+    else if (l.kind === 'item' && l.type !== 'ammo') pickupHeal(p, l);
   }
 }
 
 function lootTick(t) {
   for (const c of crates) if (c.open && t >= c.respawnAt) { c.open = false; io.emit('crateState', { id: c.id, open: false }); }
   for (const l of [...loot.values()]) if (t >= l.expires) removeLoot(l);
-  if (!isLive()) return;                              // intermission: crates / pickups are frozen until the reset
+  if (!isLive()) return;
   for (const p of players.values()) {
     if (p.dead) continue;
-    for (const c of crates) if (!c.open && dist2(p, c) < WALK_OPEN && Math.abs(p.state.y - c.y) < 2.2) openCrate(c, p);   // walk-through opens
+    for (const c of crates) if (!c.open && dist2(p, c) < WALK_OPEN && Math.abs(p.state.y - c.y) < 2.2) openCrate(c, p);
     for (const l of [...loot.values()]) {
-      if (l.kind === 'item' && dist2(p, l) < AUTO_ITEM && Math.abs(p.state.y - l.y) < 2 && tryConsume(p, l.type)) removeLoot(l);
+      if (l.kind === 'item' && l.type === 'ammo' && dist2(p, l) < AUTO_ITEM && Math.abs(p.state.y - l.y) < 2 && tryConsume(p, l.type)) removeLoot(l);
     }
   }
 }
-
 // ---------------- round flow (Phase 4) ----------------
 function shuffled(a) { const r = [...a]; for (let i = r.length - 1; i > 0; i--) { const j = Math.floor(Math.random() * (i + 1)); [r[i], r[j]] = [r[j], r[i]]; } return r; }
 
@@ -265,41 +294,71 @@ function posAt(p, t) {
 }
 
 // ---------------- combat ----------------
-function applyDamage(victim, dmg) {
+function applyDamage(victim, dmg, attacker) {
+  const before = victim.hp + victim.shield;
   const s = Math.min(victim.shield, dmg);
   victim.shield -= s;
   victim.hp -= dmg - s;
+  const dealt = Math.max(0, before - Math.max(0, victim.hp) - victim.shield);
+  if (attacker && attacker !== victim && dealt > 0) {
+    victim.dmgLog.push({ id: attacker.id, name: attacker.name, dmg: dealt, t: now() });
+  }
 }
 
 function eliminate(killer, victim, weaponId, head) {
   const tk = now();
   victim.dead = true;
   victim.deaths++;
+
+  let assist = null;
+  const totals = new Map();
+  for (const entry of victim.dmgLog || []) {
+    if (tk - entry.t <= 30000 && entry.id !== killer.id) {
+      const cur = totals.get(entry.id) || { id: entry.id, name: entry.name, dmg: 0 };
+      cur.dmg += entry.dmg;
+      totals.set(entry.id, cur);
+    }
+  }
+  for (const a of totals.values()) {
+    const share = Math.round((a.dmg / (MAX_HP + MAX_SHIELD)) * 100);
+    if (share >= 75 && (!assist || share > assist.share)) {
+      assist = { id: a.id, name: a.name, share };
+    }
+  }
+  if (assist) {
+    const ap = players.get(assist.id);
+    if (ap) ap.kills++;
+  }
+
   if (killer !== victim) {
     killer.kills++;
-    killer.streak = (killer.streak || 0) + 1;                                       // kills since the killer's last death
-    killer.multi = tk - (killer.lastKillAt || 0) <= MATCH.multiWindowMs ? (killer.multi || 0) + 1 : 1;   // chained kills
+    killer.streak = (killer.streak || 0) + 1;
+    killer.multi = tk - (killer.lastKillAt || 0) <= MATCH.multiWindowMs ? (killer.multi || 0) + 1 : 1;
     killer.lastKillAt = tk;
   }
   victim.streak = 0; victim.multi = 0;
   victim.respawnAt = now() + RESPAWN_MS;
   victim.reloadEnd = 0;
   const st = victim.state;
-  st.y = surfaceHeight(st.x, st.z, st.y + 0.5);       // settle corpse on the floor beneath
+  st.y = surfaceHeight(st.x, st.z, st.y + 0.5);
   st.vx = st.vy = st.vz = 0;
-  // Everything except the starter Common pistol drops as real, pickable loot (ammo state preserved).
   victim.weapons.forEach((w) => { if (w && !(w.id === 'pistol' && w.rarity === 'common')) dropAt(victim, w, DROP_TTL_MS); });
+  if (victim.heal) {
+    for (let i = 0; i < victim.heal.n; i++) dropItem(victim, { kind: 'item', type: victim.heal.type }, DROP_TTL_MS);
+    victim.heal = null;
+  }
   if (Math.random() < 0.35) spawnLoot({ kind: 'item', type: Math.random() < 0.5 ? 'shield25' : 'medkit' }, st.x, st.y, st.z, DROP_TTL_MS, null);
   victim.weapons = [null, null, null];
-  io.emit('kill', { killer: killer.id, victim: victim.id, kname: killer.name, vname: victim.name, w: weaponId, head });
+  io.emit('kill', { killer: killer.id, victim: victim.id, kname: killer.name, vname: victim.name, w: weaponId, head, assist });
   io.to(victim.id).emit('died', { by: killer.id, byName: killer.name, w: weaponId, respawnIn: RESPAWN_MS, x: st.x, y: st.y, z: st.z });
   io.emit('scores', scoreboard());
   if (killer !== victim) {
     const tier = streakTier(killer);
     if (tier) io.emit('streak', { id: killer.id, name: killer.name, tier, label: STREAK_LABELS[tier], streak: killer.streak, multi: killer.multi });
-    if (killer.kills >= MATCH.killLimit) endRound('kills');                         // first to the kill limit wins the round
+    if (killer.kills >= MATCH.killLimit) endRound('kills');
   }
 }
+
 
 function handleFire(socket, p, d) {
   if (p.dead || !isLive() || !d || !Array.isArray(d.o) || !Array.isArray(d.d)) return;
@@ -364,7 +423,7 @@ function handleFire(socket, p, d) {
     const v = players.get(vid);
     if (!v || v.dead) continue;
     const dmg = Math.max(1, Math.round(a.dmg));
-    applyDamage(v, dmg);
+    applyDamage(v, dmg, p);
     v.lastCombat = t;
     const killed = v.hp <= 0;
     socket.emit('hit', { id: vid, dmg, head: a.head, kill: killed });
@@ -427,7 +486,9 @@ io.on('connection', (socket) => {
   });
 
   socket.on('interact', (d) => { const p = players.get(socket.id); if (p) interact(p, d); });
+  socket.on('useHeal', () => { const p = players.get(socket.id); if (p) useHeal(p); });
   socket.on('dropWeapon', () => { const p = players.get(socket.id); if (p) dropCurrent(p); });
+
 
   socket.on('fire', (d) => { const p = players.get(socket.id); if (p) handleFire(socket, p, d); });
 

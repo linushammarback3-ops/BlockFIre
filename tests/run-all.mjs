@@ -29,4 +29,8 @@ d = sandbox(['three'], [['shared', 'shared'], ['public/js/weapons.js', 'public/j
 fs.writeFileSync(path.join(d, 'public/js/weapons.js'), fs.readFileSync(path.join(d, 'public/js/weapons.js'), 'utf8').replaceAll("'/shared/", "'../../shared/"));
 fs.cpSync(path.join(T, 'rig.test.mjs'), path.join(d, 'test.mjs'));
 run('rig', d, 'test.mjs');
+// 4
+d = sandbox(['express', 'socket.io'], [['server', 'server'], ['shared', 'shared']]);
+fs.mkdirSync(path.join(d, 'public')); fs.cpSync(path.join(T, 'combat-inventory.test.mjs'), path.join(d, 'test.mjs'));
+run('combat-inventory', d, 'test.mjs');
 console.log(bad ? `\n${bad} suite(s) FAILED` : '\nALL SUITES PASSED'); process.exit(bad ? 1 : 0);

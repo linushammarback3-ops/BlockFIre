@@ -37,7 +37,7 @@ export const WEAPONS = {
   },
   ar: {
     id: 'ar', name: 'Assault Rifle', auto: true, pellets: 1,
-    damage: 19, headMult: 1.8, cooldown: 0.092, mag: 30, reserve: 120, reload: 2.0, draw: 0.4,
+    damage: 19, headMult: 1.8, cooldown: 0.125, mag: 30, reserve: 120, reload: 2.0, draw: 0.4,
     spread: { base: 0.45, move: 1.8, air: 3.0, perShot: 0.18, burstMax: 2.2 },
     falloff: { start: 30, end: 90, min: 0.65 }, range: 260,
     recoil: { pattern: arPattern, decay: 6 },

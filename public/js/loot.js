@@ -111,7 +111,7 @@ export class Loot {
   }
 
   // The thing the player would interact with right now, or null. Weapons and crates only (consumables are auto-picked up).
-  nearest(px, py, pz, reachCrate = 3.0, reachWeapon = 2.6) {
+  nearest(px, py, pz, reachCrate = 3.0, reachItem = 2.6) {
     let best = null, bd = Infinity;
     for (const c of this.crates.values()) {
       if (c.open) continue;
@@ -119,9 +119,9 @@ export class Loot {
       if (d < reachCrate && Math.abs(py - c.data.y) < 2.5 && d < bd) { bd = d; best = { k: 'crate', id: c.data.id, data: c.data }; }
     }
     for (const it of this.items.values()) {
-      if (it.data.kind !== 'weapon') continue;
+      if (it.data.kind === 'item' && it.data.type === 'ammo') continue;
       const d = Math.hypot(px - it.data.x, pz - it.data.z);
-      if (d < reachWeapon && Math.abs(py - it.data.y) < 2.5 && d < bd - 0.01) { bd = d; best = { k: 'loot', id: it.data.id, data: it.data }; }
+      if (d < reachItem && Math.abs(py - it.data.y) < 2.5 && d < bd - 0.01) { bd = d; best = { k: 'loot', id: it.data.id, data: it.data }; }
     }
     return best;
   }

@@ -8,7 +8,9 @@ import { createCharacter } from './character.js';
 import { WeaponRig, FX } from './weapons.js';
 import { SFX } from './audio.js';
 import { Loot } from './loot.js';
-
+import { settings } from './settings.js';
+import { createInput } from './input.js';
+import { initSettingsUI } from './settings-ui.js';
 // ?nolock = automated-test mode: skips pointer lock (headless Chromium is unusably slow with it) and treats input as locked.
 const TEST_MODE = new URLSearchParams(location.search).has('nolock');
 
@@ -53,7 +55,7 @@ const rc = { p: 0, y: 0 }, rcT = { p: 0, y: 0 };   // view recoil: displayed / t
 let hp = 100, shield = 50, dead = false, deathUntil = 0, deathAngle = 0, deathPos = { x: 0, y: 0, z: 0 };
 
 // Inventory (server is authoritative; client predicts ammo/reload for responsiveness)
-let inv = [null, null, null], slot = 0;
+let inv = [null, null, null], slot = 0, healSlot = null;
 let lastWheel = 0;
 let nextFire = 0, reloadEnd = 0, burst = 0, lastShotAt = 0, shotIdx = 0, lastEmptyClick = 0;
 const _ws = new Map();                                // memoised: stats are immutable and read every frame
@@ -62,66 +64,78 @@ const wstats = (w) => { const k = w.id + ':' + w.rarity; let st = _ws.get(k); if
 let round = { n: 1, phase: 'live', endsAt: 0, intermissionEnds: 0, timeLimit: MATCH.roundMs, killLimit: MATCH.killLimit, result: null };
 const roundLive = () => round.phase === 'live';
 
-// ---------- Input ----------
-const keys = new Set();
+// ---------- Input & Settings ----------
 let jumpQueued = false, mouseHeld = false, fireQueuedAt = -1e9;
-let adsHeld = false, adsK = 0;                      // right mouse = aim down sights; adsK eases 0..1
-let scopeK = 0, scopeShown = false;                 // scopeK: like adsK but only for scope weapons (sniper); drives eye-level camera + scope overlay
-const HIP_FOV = 75;
+let adsHeld = false, adsK = 0;
+let scopeK = 0, scopeShown = false;
 const locked = () => TEST_MODE || document.pointerLockElement === renderer.domElement;
 
-addEventListener('keydown', (e) => {
-  if (e.target.tagName === 'INPUT') return;
-  if (e.code === 'Tab') { e.preventDefault(); if (joined) $('score').style.display = 'block'; return; }
-  if (e.code === 'Space') { e.preventDefault(); if (!e.repeat) jumpQueued = true; } // held key never re-triggers: one press = one hop
-  if (e.code === 'Backspace') e.preventDefault();
-  if (!e.repeat) {
-    keys.add(e.code);
-    if (!joined || dead) return;
-    if (e.code === 'KeyR') startReload();
-    else if (e.code === 'KeyK' || e.code === 'Backspace') socket.emit('unstuck');
-    else if (e.code === 'Digit1') switchTo(0);
-    else if (e.code === 'Digit2') switchTo(1);
-    else if (e.code === 'Digit3') switchTo(2);
-    else if (e.code === 'KeyE') interact();
-    else if (e.code === 'KeyG') socket.emit('dropWeapon');
-  } else keys.add(e.code);
+const ui = initSettingsUI({
+  onResume: () => { ui.setPaused(false); if (!TEST_MODE) renderer.domElement.requestPointerLock(); },
 });
-addEventListener('keyup', (e) => { keys.delete(e.code); if (e.code === 'Tab') $('score').style.display = 'none'; });
-addEventListener('blur', () => { keys.clear(); mouseHeld = false; adsHeld = false; $('score').style.display = 'none'; });
+
+const input = createInput(settings, {
+  press(a) {
+    if (a === 'scoreboard') { if (joined) $('score').style.display = 'block'; return; }
+    if (!joined || dead || ui.menuOpen()) return;
+    if (a === 'jump') jumpQueued = true;
+    else if (a === 'shoot') { mouseHeld = true; fireQueuedAt = performance.now(); }
+    else if (a === 'aim') adsHeld = settings.aimToggle ? !adsHeld : true;
+    else if (a === 'reload') startReload();
+    else if (a === 'unstuck') socket.emit('unstuck');
+    else if (a === 'slot1') switchTo(0);
+    else if (a === 'slot2') switchTo(1);
+    else if (a === 'slot3') switchTo(2);
+    else if (a === 'heal') socket.emit('useHeal');
+    else if (a === 'interact') interact();
+    else if (a === 'drop') socket.emit('dropWeapon');
+  },
+  release(a) {
+    if (a === 'scoreboard') $('score').style.display = 'none';
+    else if (a === 'shoot') mouseHeld = false;
+    else if (a === 'aim' && !settings.aimToggle) adsHeld = false;
+  },
+});
+
+addEventListener('keydown', (e) => {
+  if (e.target.tagName === 'INPUT' || ui.isOpen()) return;
+  if (e.code === 'Escape' && joined) { ui.setPaused(!ui.isPaused()); return; }
+  input.keydown(e);
+});
+addEventListener('keyup', (e) => input.keyup(e));
+addEventListener('blur', () => { input.clear(); mouseHeld = false; adsHeld = false; $('score').style.display = 'none'; });
 addEventListener('mousemove', (e) => {
-  if (!locked() || dead) return;
-  const s = SENS * (camera.fov / HIP_FOV);           // lower sensitivity while zoomed so aim stays consistent
+  if (!locked() || dead || ui.menuOpen()) return;
+  const s = SENS * settings.sens * (camera.fov / settings.fov);
   yaw -= e.movementX * s;
   pitch = Math.max(-1.35, Math.min(1.35, pitch - e.movementY * s));
 });
-// Scroll wheel DOWN is a second jump bind (standard FPS bhop control). Each wheel tick = one discrete press.
 addEventListener('wheel', (e) => {
-  if (!joined) return;
+  if (!joined || !settings.wheel || ui.menuOpen()) return;
   e.preventDefault();
   if (e.deltaY > 0) jumpQueued = true;
-  else if (e.deltaY < 0 && !dead && performance.now() - lastWheel > 160) { lastWheel = performance.now(); cycleWeapon(); }   // wheel UP swaps weapon
+  else if (e.deltaY < 0 && !dead && performance.now() - lastWheel > 160) { lastWheel = performance.now(); cycleWeapon(); }
 }, { passive: false });
 addEventListener('mousedown', (e) => {
-  if (!joined) return;
+  if (!joined || ui.menuOpen()) return;
   if (!locked()) { if (e.button === 0) renderer.domElement.requestPointerLock(); return; }
-  if (e.button === 0) { mouseHeld = true; fireQueuedAt = performance.now(); }
-  else if (e.button === 2) adsHeld = true;
+  input.mousedown(e);
 });
-addEventListener('mouseup', (e) => { if (e.button === 0) mouseHeld = false; else if (e.button === 2) adsHeld = false; });
+addEventListener('mouseup', (e) => input.mouseup(e));
 addEventListener('contextmenu', (e) => e.preventDefault());
 document.addEventListener('pointerlockchange', () => {
-  if (!locked()) { mouseHeld = false; adsHeld = false; }
-  msg.textContent = joined && !locked() ? 'Click to resume' : '';
+  if (!locked()) { input.clear(); mouseHeld = false; adsHeld = false; if (joined && !dead && !ui.isOpen()) ui.setPaused(true); }
+  else ui.setPaused(false);
+  msg.textContent = joined && !locked() && !ui.menuOpen() ? 'Click to resume' : '';
 });
 
 function readInput() {
-  const jump = jumpQueued; jumpQueued = false;     // edge: consumed by exactly one sim tick
+  const jump = jumpQueued; jumpQueued = false;
   return {
-    fwd: (keys.has('KeyW') ? 1 : 0) - (keys.has('KeyS') ? 1 : 0),
-    right: (keys.has('KeyD') ? 1 : 0) - (keys.has('KeyA') ? 1 : 0),
+    fwd: (input.isDown('forward') ? 1 : 0) - (input.isDown('back') ? 1 : 0),
+    right: (input.isDown('right') ? 1 : 0) - (input.isDown('left') ? 1 : 0),
     jump,
-    crouch: keys.has('ShiftLeft') || keys.has('ShiftRight') || keys.has('KeyC'),
+    crouch: input.isDown('crouch'),
     yaw,
   };
 }
@@ -162,8 +176,9 @@ function applyLoadout(weapons, s) {
   buildHotbar(); updateHud();
 }
 
-socket.on('init', ({ id, spawn, players, weapons, slot: s, hp: h, shield: sh, serverTime, crates, loot: lootList, round: rinfo }) => {
+socket.on('init', ({ id, spawn, players, weapons, slot: s, hp: h, shield: sh, heal, serverTime, crates, loot: lootList, round: rinfo }) => {
   myId = id;
+  healSlot = heal || null;
   const mine = players.find((p) => p.id === id);
   myChar = createCharacter(mine.color, null, fx);
   scene.add(myChar.group);
@@ -259,15 +274,15 @@ socket.on('hurt', ({ dmg, hp: h, shield: s, from }) => {
   a.innerHTML = `<span style="transform:rotate(${-ang}rad)">−${dmg}</span>`;   // number stays upright while the arrow rotates
   $('dmgring').appendChild(a); setTimeout(() => a.remove(), 1700);
 });
-socket.on('kill', ({ killer, victim, kname, vname, w, head }) => {
-  const row = document.createElement('div');
-  if (killer === myId || victim === myId) row.className = 'me';
-  const name = getStats(w).name;
-  row.innerHTML = `<b></b><span class="w">[${name}]${head ? ' <span class="hs">★HS</span>' : ''}</span><b></b>`;
-  row.children[0].textContent = kname; row.children[2].textContent = vname;
-  const kf = $('killfeed'); kf.appendChild(row);
-  while (kf.children.length > 6) kf.firstChild.remove();
-  setTimeout(() => row.remove(), 5600);
+socket.on('kill', ({ killer, victim, kname, vname, w, head, assist }) => {
+  addKillFeed(kname, vname, w, head);
+  if (killer === myId || (assist && assist.id === myId)) {
+    const pop = document.createElement('div');
+    pop.className = 'kpop';
+    pop.textContent = killer === myId ? `ELIMINATED ${vname}` : `ASSIST COUNTS AS KILL (${assist.share}%)`;
+    $('killpopup').appendChild(pop);
+    setTimeout(() => pop.remove(), 2000);
+  }
 });
 // --- loot (server-synced) ---
 socket.on('crateState', ({ id, open }) => {
@@ -295,7 +310,8 @@ socket.on('inv', ({ weapons, slot: s, keepState }) => {
   else myChar.setWeapon(null);
   buildHotbar(); updateHud();
 });
-socket.on('vitals', ({ hp: h, shield: s }) => { hp = h; shield = s; updateHud(); SFX.pickup(); });
+socket.on('vitals', ({ hp: h, shield: s }) => { hp = h; shield = s; updateHud(); });
+socket.on('heal', ({ heal }) => { healSlot = heal; buildHotbar(); });
 socket.on('died', ({ byName, w, respawnIn, x, y, z }) => {
   dead = true; mouseHeld = false; adsHeld = false;
   deathUntil = performance.now() + respawnIn; deathPos = { x, y, z }; deathAngle = yaw;
@@ -304,9 +320,9 @@ socket.on('died', ({ byName, w, respawnIn, x, y, z }) => {
   $('dby').textContent = `by ${byName} — ${getStats(w).name}`;
   $('death').style.display = 'block'; $('reload').style.display = 'none'; $('prompt').style.display = 'none';
 });
-socket.on('respawn', ({ x, y, z, epoch: e, hp: h, shield: s, weapons, slot: sl }) => {
+socket.on('respawn', ({ x, y, z, epoch: e, hp: h, shield: s, weapons, slot: sl, heal }) => {
   teleportTo(x, y, z, e);
-  dead = false; hp = h; shield = s; pitch = 0; rc.p = rc.y = rcT.p = rcT.y = 0;
+  dead = false; hp = h; shield = s; healSlot = heal || null; pitch = 0; rc.p = rc.y = rcT.p = rcT.y = 0;
   myChar.setDead(false);
   applyLoadout(weapons, sl);
   if (myChar.weaponRig) myChar.weaponRig.draw(0.4);
@@ -371,7 +387,10 @@ function updatePrompt() {
   if (!promptTarget) { el.style.display = 'none'; return; }
   let html;
   if (promptTarget.k === 'crate') html = '<b>E</b> Open loot crate';
-  else {
+  else if (promptTarget.data.kind === 'item') {
+    const c = CONSUMABLES[promptTarget.data.type];
+    html = `<b>E</b> Pick up <span style="color:${c.color}">${c.name}</span>`;
+  } else {
     const w = promptTarget.data.w, st = getStats(w.id, w.rarity), full = inv.every((x) => x);
     const cur = inv[slot];
     html = `<b>E</b> ${full && cur ? 'Swap ' + getStats(cur.id, cur.rarity).name + ' for' : 'Pick up'} <span style="color:${RARITY[w.rarity].color}">${RARITY[w.rarity].name} ${st.name}</span>`;
@@ -567,7 +586,13 @@ function buildHotbar() {
     else d.innerHTML = `<b>${i + 1}</b>empty`;
     hb.appendChild(d);
   });
+  const hd = document.createElement('div');
+  hd.className = 'slot' + (healSlot ? '' : ' empty');
+  if (healSlot) { const c = CONSUMABLES[healSlot.type]; hd.style.borderColor = c.color; hd.innerHTML = `<b>4/Q</b>${c.name} ×${healSlot.n}`; }
+  else hd.innerHTML = `<b>4/Q</b>heal`;
+  hb.appendChild(hd);
 }
+
 function updateHud() {
   $('hpbar').style.width = `${Math.max(0, hp)}%`; $('hptxt').textContent = Math.ceil(hp);
   $('shbar').style.width = `${(Math.max(0, shield) / 50) * 100}%`; $('shtxt').textContent = Math.ceil(shield);
@@ -711,7 +736,7 @@ function frame(now) {
     adsK += (((adsHeld && !dead) ? 1 : 0) - adsK) * (1 - Math.exp(-14 * dt));
     const wsel = inv[slot];
     scopeK += (((wsel && wstats(wsel).scope) ? adsK : 0) - scopeK) * (1 - Math.exp(-20 * dt));
-    const targetFov = wsel ? HIP_FOV + (wstats(wsel).adsFov - HIP_FOV) * adsK : HIP_FOV;
+    const targetFov = wsel ? settings.fov + (wstats(wsel).adsFov - settings.fov) * adsK : settings.fov;
     if (Math.abs(camera.fov - targetFov) > 0.01) { camera.fov = targetFov; camera.updateProjectionMatrix(); }
 
     if (!dead) {

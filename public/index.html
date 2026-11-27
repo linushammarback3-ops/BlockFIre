@@ -137,6 +137,25 @@
 
   #death { position: absolute; inset: 0; display: none; text-align: center; background: radial-gradient(ellipse at center, rgba(0,0,0,0) 30%, rgba(80,0,0,.55)); }
   #death h2 { margin: 26vh 0 6px; font-size: 54px; letter-spacing: 4px; text-shadow: 0 3px 8px #000; } #death p { margin: 4px; font-size: 18px; text-shadow: 0 2px 4px #000; } #death #dtimer { font-size: 34px; color: var(--accent); }
+  .modal { position: fixed; inset: 0; display: none; place-items: center; background: rgba(10, 14, 20, .75); z-index: 30; }
+  .mcard { width: min(92vw, 520px); max-height: 88vh; overflow-y: auto; padding: 22px; background: var(--panel); border-radius: 6px; border-top: 4px solid var(--accent); }
+  .mcard h2 { margin: 0 0 12px; }
+  .srow { display: flex; justify-content: space-between; align-items: center; margin-bottom: 10px; gap: 12px; }
+  #sKeys h4 { margin: 14px 0 6px; color: var(--accent); font-size: 13px; text-transform: uppercase; }
+  .krow { display: flex; justify-content: space-between; align-items: center; padding: 4px 0; border-bottom: 1px solid rgba(255,255,255,.08); font-size: 13px; }
+  .kslots { display: flex; gap: 6px; }
+  .kslot { display: inline-flex; }
+  .kbtn, .kx, .mbtn { background: rgba(255,255,255,.12); color: var(--ink); border: 1px solid rgba(255,255,255,.25); padding: 4px 10px; border-radius: 3px; cursor: pointer; font: inherit; }
+  .kbtn.listening { background: var(--accent); color: #111; font-weight: 700; }
+  .kbtn.unbound { opacity: .5; }
+  .kx { padding: 4px 6px; margin-left: 2px; color: #ff6b6b; }
+  .mbtn { padding: 8px 14px; font-weight: 700; }
+  .mbtn.pri { background: var(--accent); color: #111; border: 0; }
+  #sHint, #sNote { font-size: 12px; opacity: .8; margin: 8px 0; }
+  #sNote { color: var(--accent); }
+  #killpopup { position: absolute; left: 50%; top: 28%; transform: translateX(-50%); pointer-events: none; text-align: center; }
+  .kpop { font-size: 20px; font-weight: 900; color: var(--accent); text-shadow: 0 2px 6px #000; animation: kpop 2s forwards; }
+  @keyframes kpop { 0% { opacity: 0; transform: scale(1.3); } 15% { opacity: 1; transform: scale(1); } 80% { opacity: 1; } 100% { opacity: 0; transform: translateY(-10px); } }
 </style>
 </head>
 <body>
@@ -147,6 +166,8 @@
     <label>Name <input id="name" type="text" maxlength="16" placeholder="Player"></label>
     <label>Color <input id="color" type="color" value="#e4572e"></label>
     <button id="play">Play</button>
+    <button id="menuSettings" type="button" class="mbtn" style="width:100%;margin-top:8px;">Settings</button>
+
     <div id="controls">
       <b>WASD</b> move · <b>Mouse</b> aim · <b>LMB</b> fire · <b>RMB</b> aim · <b>R</b> reload<br>
       <b>Space</b> or <b>Scroll Wheel</b> jump (one press per hop, no auto-bhop)<br>
@@ -172,6 +193,7 @@
     <canvas id="compass"></canvas>
   </div>
   <div id="streak"></div>
+  <div id="killpopup"></div>
   <div id="msg"></div>
   <div id="prompt"></div>
   <div id="killfeed"></div>
@@ -188,6 +210,31 @@
   <div id="score"><h2>Scoreboard</h2><table><thead><tr><th>Player</th><th>Kills</th><th>Deaths</th><th>Ping</th></tr></thead><tbody id="scorebody"></tbody></table></div>
   <div id="death"><h2>ELIMINATED</h2><p id="dby"></p><p>Respawning in <span id="dtimer">3.0</span></p></div>
   <div id="roundend"><div class="rcard"><div id="rtitle"></div><div id="rwinner"></div><div id="rreason"></div><div id="podium"></div><div id="rnext">Next round in <span id="rcount">8</span>s</div></div></div>
+</div>
+
+<div id="pause" class="modal">
+  <div class="mcard" style="width:min(92vw,340px);text-align:center;">
+    <h2>Paused</h2>
+    <button id="pResume" class="mbtn pri" style="width:100%;margin-bottom:8px;">Resume</button>
+    <button id="pSettings" class="mbtn" style="width:100%;">Settings</button>
+  </div>
+</div>
+
+<div id="settings" class="modal">
+  <div class="mcard">
+    <h2>Settings</h2>
+    <div class="srow"><span>Field of View</span><span><input id="sFov" type="range"> <b id="sFovV">75°</b></span></div>
+    <div class="srow"><span>Sensitivity</span><span><input id="sSens" type="range"> <b id="sSensV">1.00×</b></span></div>
+    <div class="srow"><label><input id="sAimToggle" type="checkbox"> Toggle Aim (ADS)</label><label><input id="sWheel" type="checkbox"> Mouse Wheel Jump/Swap</label></div>
+    <div id="sHint"></div>
+    <div id="sNote"></div>
+    <div id="sKeys"></div>
+    <div style="display:flex;gap:8px;justify-content:flex-end;margin-top:16px;">
+      <button id="sResetCtl" class="mbtn">Reset Controls</button>
+      <button id="sResetAll" class="mbtn">Reset everything</button>
+      <button id="sClose" class="mbtn pri">Done</button>
+    </div>
+  </div>
 </div>
 
 <script type="importmap">
