@@ -26,7 +26,9 @@ app.get('/health', (_req, res) => res.send('ok'));
 
 // ---------------- tuning ----------------
 const TICK_RATE = 20;             // snapshots per second
-const MAX_H_SPEED = 150;           // generous movement sanity limits
+// Generous movement sanity limits. Impulses (flintlock self-knockback 18 m/s, railgun target knockback 22 m/s + 7 up) stay far below these,
+// so they never trigger a `correct` rubberband.
+const MAX_H_SPEED = 150;
 const MAX_UP_SPEED = 30;
 const MAX_HP = 100, MAX_SHIELD = 50;
 const RESPAWN_MS = 3000;
@@ -404,7 +406,7 @@ function handleFire(socket, p, d) {
   }
 
   const ends = [];
-  const perVictim = new Map();                           // id -> { dmg, head }
+  const perVictim = new Map();                           // id -> { dmg, head, dir }
   for (let i = 0; i < st.pellets; i++) {
     const dir = spreadDir(aim, spread, d.seed, i);
     const hit = traceShot(o, dir, st.range, targets);
@@ -412,7 +414,7 @@ function handleFire(socket, p, d) {
     if (hit.kind === 'player') {
       let dmg = damageAtRange(st, hit.t);
       if (hit.head) dmg *= st.headMult;
-      const a = perVictim.get(hit.id) || { dmg: 0, head: false };
+      const a = perVictim.get(hit.id) || { dmg: 0, head: false, dir };
       a.dmg += dmg; a.head = a.head || hit.head;
       perVictim.set(hit.id, a);
       ends.push([...e, 2]);
@@ -432,6 +434,10 @@ function handleFire(socket, p, d) {
     socket.emit('hit', { id: vid, dmg, head: a.head, kill: killed });
     io.to(vid).emit('hurt', { dmg, hp: Math.max(0, v.hp), shield: v.shield, from: [round(s.x), round(s.z)] });
     if (killed) eliminate(p, v, W.id, a.head);
+    else if (st.targetKnockback) {                       // Impulse Railgun: shove the survivor along the shot direction + lift
+      const kb = st.targetKnockback, dh = Math.hypot(a.dir[0], a.dir[2]) || 1;
+      io.to(vid).emit('knockback', { vx: round(a.dir[0] / dh * kb), vy: 7, vz: round(a.dir[2] / dh * kb) });
+    }
   }
 }
 

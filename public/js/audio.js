@@ -33,6 +33,9 @@ export const SFX = {
     if (id === 'pistol') { noise(0.7 * vol, 0.14, 2400, 0.7); tone(0.5 * vol, 190, 60, 0.12, 'triangle'); }
     else if (id === 'ar') { noise(0.8 * vol, 0.12, 1700, 0.6); tone(0.6 * vol, 140, 45, 0.1, 'sawtooth'); }
     else if (id === 'smg') { noise(0.55 * vol, 0.07, 2200, 0.7); tone(0.4 * vol, 170, 55, 0.07, 'square'); }           // short, snappy
+    else if (id === 'heavy_ar') { noise(0.9 * vol, 0.2, 1100, 0.6); tone(0.8 * vol, 120, 38, 0.18, 'sawtooth'); tone(0.45 * vol, 70, 30, 0.22, 'triangle'); }   // deep, punchy
+    else if (id === 'flintlock') { noise(1.0 * vol, 0.55, 700, 0.4, 'lowpass', 0.6); noise(0.7 * vol, 0.09, 3200, 0.8); tone(1.0 * vol, 90, 22, 0.5, 'triangle'); tone(0.6 * vol, 160, 35, 0.3, 'sawtooth'); }   // cannon-like crack + boom
+    else if (id === 'railgun') { tone(0.55 * vol, 2600, 380, 0.16, 'sawtooth'); tone(0.35 * vol, 1400, 3200, 0.1, 'square'); noise(0.45 * vol, 0.12, 5000, 1.2, 'highpass'); tone(0.95 * vol, 85, 26, 0.35, 'sine'); }   // electric discharge + bass thump
     else if (id === 'sniper') { noise(1.0 * vol, 0.4, 1300, 0.5); tone(0.9 * vol, 200, 28, 0.42, 'sawtooth'); tone(0.5 * vol, 90, 30, 0.5, 'triangle'); }   // loud crack + boom
     else { noise(1.0 * vol, 0.32, 900, 0.5, 'lowpass', 0.5); tone(0.9 * vol, 110, 30, 0.28, 'triangle'); }
   },
@@ -47,6 +50,7 @@ export const SFX = {
   draw(vol = 1) { noise(0.3 * vol, 0.06, 2000, 3); },
   hit(head) { tone(head ? 0.45 : 0.3, head ? 1500 : 1000, head ? 1100 : 800, 0.07, 'square'); },
   kill() { tone(0.4, 700, 1400, 0.12, 'square'); setTimeout(() => tone(0.4, 1000, 1800, 0.15, 'square'), 90); },
+  knock() { noise(0.5, 0.18, 500, 0.8, 'lowpass'); tone(0.5, 150, 40, 0.2, 'triangle'); },                       // railgun / flintlock impulse shove
   hurt() { noise(0.5, 0.15, 300, 0.8, 'lowpass'); tone(0.3, 120, 60, 0.15, 'sine'); },
   impact(vol = 1) { noise(0.25 * vol, 0.05, 3500, 2); },
   // Subtle chime when an Epic / Legendary weapon spawns nearby. vol 0..1 (distance attenuation done by caller). Kept quiet on purpose.

@@ -17,7 +17,7 @@ export const RARITY_ORDER = ['common', 'rare', 'epic', 'legendary'];
 //  recoil.pattern: [pitchUpDeg, yawDeg] per consecutive shot (repeats the last entry); decay = view recovery rate (1/s).
 const arPattern = Array.from({ length: 30 }, (_, i) => {
   const ramp = Math.min(i, 8) / 8;
-  return [+(0.5 + 0.07 * Math.min(i, 10)).toFixed(3), +(0.5 * Math.sin(i * 0.75) * ramp).toFixed(3)];
+  return [+(0.5 + 0.07 * Math.min(i, 10)).toFixed(3), +(0.72 * Math.sin(i * 0.75) * ramp).toFixed(3)];
 });
 
 // SMG: small, tight, slightly wandering kick so it stays controllable while strafing / b-hopping.
@@ -25,6 +25,9 @@ const smgPattern = Array.from({ length: 32 }, (_, i) => {
   const ramp = Math.min(i, 6) / 6;
   return [+(0.28 + 0.03 * Math.min(i, 8)).toFixed(3), +(0.3 * Math.sin(i * 0.9) * ramp).toFixed(3)];
 });
+
+// Heavy rifle: slow, heavy, mostly vertical kick that settles into a steady climb.
+const heavyPattern = Array.from({ length: 20 }, (_, i) => [+(1.3 + 0.08 * Math.min(i, 6)).toFixed(3), +(0.3 * Math.sin(i * 1.1) * Math.min(i, 3) / 3).toFixed(3)]);
 
 export const WEAPONS = {
   pistol: {
@@ -38,7 +41,7 @@ export const WEAPONS = {
   ar: {
     id: 'ar', name: 'Assault Rifle', auto: true, pellets: 1,
     damage: 19, headMult: 1.8, cooldown: 0.125, mag: 30, reserve: 120, reload: 2.0, draw: 0.4,
-    spread: { base: 0.45, move: 1.8, air: 3.0, perShot: 0.18, burstMax: 2.2 },
+    spread: { base: 0.85, move: 2.8, air: 4.5, perShot: 0.32, burstMax: 3.8 },
     falloff: { start: 30, end: 90, min: 0.65 }, range: 260,
     recoil: { pattern: arPattern, decay: 6 },
     burstReset: 0.3, tracer: '#ffc766', adsFov: 54,
@@ -52,13 +55,13 @@ export const WEAPONS = {
     burstReset: 0.5, tracer: '#ffe9a8', pump: true, adsFov: 66,
   },
   // Phase 4 -------------------------------------------------------------------------------------------------
-  // SMG: ~1000 RPM, quick reload, very tight hip spread that barely grows while moving/airborne (made for b-hopping),
-  //      best close-range DPS in the game (15 dmg / 0.06 s = 250 DPS vs AR 206), but damage drops steeply past ~14 m.
+  // SMG: ~1000 RPM, quick reload, best close-range DPS in the game (15 dmg / 0.06 s = 250 DPS vs AR 206). Balance pass: wider spread
+  //      and damage that falls off from ~10 m (floor 22 % at 36 m) so it owns close range but cannot beam at mid/long range.
   smg: {
     id: 'smg', name: 'Submachine Gun', auto: true, pellets: 1,
     damage: 15, headMult: 1.4, cooldown: 0.06, mag: 30, reserve: 120, reload: 1.35, draw: 0.3,
-    spread: { base: 0.3, move: 0.55, air: 0.9, perShot: 0.12, burstMax: 1.2 },
-    falloff: { start: 14, end: 48, min: 0.3 }, range: 160,
+    spread: { base: 0.75, move: 1.4, air: 2.2, perShot: 0.25, burstMax: 2.8 },
+    falloff: { start: 10, end: 36, min: 0.22 }, range: 160,
     recoil: { pattern: smgPattern, decay: 8 },
     burstReset: 0.25, tracer: '#9be7ff', adsFov: 62,
   },
@@ -72,6 +75,34 @@ export const WEAPONS = {
     falloff: { start: 80, end: 220, min: 0.85 }, range: 400,
     recoil: { pattern: [[2.2, 0.25], [2.2, -0.25]], decay: 4 },
     burstReset: 1.0, tracer: '#a8f0ff', pump: true, adsFov: 22,
+  },
+  // Balance pass 2 ------------------------------------------------------------------------------------------
+  // Heavy Rifle: slow (~250 RPM) full-auto precision rifle, 34 dmg, tight first shots, strong range. Uses the red-dot / standard ADS zoom (no scope overlay).
+  heavy_ar: {
+    id: 'heavy_ar', name: 'Heavy Rifle', auto: true, pellets: 1,
+    damage: 34, headMult: 2.0, cooldown: 0.24, mag: 20, reserve: 80, reload: 2.2, draw: 0.45,
+    spread: { base: 0.25, move: 2.2, air: 3.5, perShot: 0.28, burstMax: 2.5 },
+    falloff: { start: 45, end: 130, min: 0.75 }, range: 320,
+    recoil: { pattern: heavyPattern, decay: 5 },
+    burstReset: 0.4, tracer: '#ffd9a0', adsFov: 46,
+  },
+  // Flint-Knock Pistol (gimmick): one huge shot, then you are launched backwards by `selfKnockback` m/s along -aim (rocket-jump tech).
+  flintlock: {
+    id: 'flintlock', name: 'Flint-Knock Pistol', auto: false, pellets: 1,
+    damage: 65, headMult: 2.0, cooldown: 0.4, mag: 1, reserve: 24, reload: 1.6, draw: 0.25,
+    spread: { base: 0.4, move: 1.2, air: 1.8, perShot: 0, burstMax: 0 },
+    falloff: { start: 15, end: 45, min: 0.4 }, range: 140,
+    recoil: { pattern: [[4.5, 0.6], [4.5, -0.6]], decay: 5 },
+    burstReset: 0.5, tracer: '#ffb347', adsFov: 65, selfKnockback: 18,
+  },
+  // Impulse Railgun (gimmick): pin-point energy slug. Hit enemies are shoved `targetKnockback` m/s along the shot direction (+7 m/s lift) by the server.
+  railgun: {
+    id: 'railgun', name: 'Impulse Railgun', auto: false, pellets: 1,
+    damage: 55, headMult: 1.8, cooldown: 1.1, mag: 3, reserve: 15, reload: 2.0, draw: 0.5,
+    spread: { base: 0.05, move: 0.8, air: 1.2, perShot: 0, burstMax: 0 },
+    falloff: { start: 60, end: 180, min: 0.8 }, range: 350,
+    recoil: { pattern: [[3.0, 0.2], [3.0, -0.2]], decay: 4 },
+    burstReset: 1.0, tracer: '#38bdf8', adsFov: 50, targetKnockback: 22,
   },
 };
 // Aim-down-sights (right mouse): tighter spread, softer recoil, per-weapon zoom FOV (hip FOV is 75).
@@ -111,8 +142,8 @@ export function startingLoadout() {
 // Rarity weights [common, rare, epic, legendary] by crate tier (tier 1 = "hot" crates: rooftops, corner platforms, sky bridge).
 export const LOOT = {
   rarityWeights: [[55, 28, 13, 4], [25, 38, 26, 11]],
-  // Phase 4: SMG and sniper join the pool. Sniper is deliberately the rarest archetype.
-  weaponWeights: { pistol: 22, ar: 28, shotgun: 22, smg: 18, sniper: 10 },
+  // Phase 4: SMG and sniper join the pool; balance pass 2 adds heavy_ar / flintlock / railgun (sum = 100). Railgun is the rarest.
+  weaponWeights: { pistol: 16, ar: 22, shotgun: 16, smg: 14, sniper: 8, heavy_ar: 10, flintlock: 8, railgun: 6 },
   consumableWeights: { shield25: 30, shield50: 15, medkit: 30, ammo: 25 },
   crateRespawnMs: [30000, 45000],
 };

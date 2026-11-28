@@ -192,8 +192,99 @@ function buildSniper() {
   return { group: g, muzzle, eject, mag, pump: bolt, pumpTravel: 0.09, trim: [trim], ejectType: 'rifle', ejectOnFire: false };
 }
 
-export const BUILDERS = { pistol: buildPistol, ar: buildAR, shotgun: buildShotgun, smg: buildSMG, sniper: buildSniper };
-const FLASH_SCALE = { pistol: 0.4, ar: 0.55, shotgun: 0.75, smg: 0.42, sniper: 0.85 };
+// Balance pass 2: Heavy Rifle. Chunky slab receiver, thick fluted barrel + muzzle brake, big holo/red-dot on the top rail, heavy fixed stock.
+// Muzzle 1.32 m ahead of the grip (< sniper's 1.43) -> inside the shared shot-origin limit.
+function buildHeavyAR() {
+  const g = new THREE.Group(), trim = std('#ffffff', 0.3, 0.4, { emissive: '#ffffff', emissiveIntensity: 0.55 });
+  B(g, 0.09, 0.11, 0.42, MAT.gun, 0, 0.0, -0.07);                         // lower receiver (chunky)
+  B(g, 0.062, 0.15, 0.075, MAT.poly, 0, -0.105, 0.04, 0.3);               // pistol grip
+  B(g, 0.014, 0.012, 0.11, MAT.poly, 0, -0.058, -0.1);                    // trigger guard
+  B(g, 0.01, 0.03, 0.012, MAT.dark, 0, -0.038, -0.075);                   // trigger
+  B(g, 0.07, 0.045, 0.1, MAT.dark, 0, -0.075, -0.17);                     // magwell
+  B(g, 0.098, 0.1, 0.5, MAT.gun, 0, 0.1, -0.1);                           // upper receiver
+  B(g, 0.1, 0.012, 0.34, trim, 0, 0.152, -0.1);                           // rarity trim line
+  B(g, 0.004, 0.04, 0.09, MAT.dark, 0.05, 0.105, -0.05);                  // ejection port
+  B(g, 0.046, 0.012, 0.62, MAT.steel, 0, 0.164, -0.3);                    // top rail
+  for (let i = 0; i < 9; i++) B(g, 0.05, 0.01, 0.014, MAT.dark, 0, 0.17, -0.02 - i * 0.07);
+  B(g, 0.1, 0.1, 0.44, MAT.poly, 0, 0.07, -0.56);                         // handguard
+  for (let i = 0; i < 4; i++) for (const sx of [-1, 1]) B(g, 0.004, 0.04, 0.05, MAT.dark, sx * 0.051, 0.07, -0.42 - i * 0.09);   // vents
+  B(g, 0.04, 0.1, 0.04, MAT.poly, 0, -0.01, -0.62);                       // foregrip
+  Cyl(g, 0.022, 0.5, MAT.steel, 0, 0.07, -1.05);                          // heavy barrel
+  for (let i = 0; i < 3; i++) Cyl(g, 0.027, 0.02, MAT.dark, 0, 0.07, -0.88 - i * 0.12);   // barrel rings
+  Cyl(g, 0.034, 0.1, MAT.dark, 0, 0.07, -1.27);                           // muzzle brake
+  for (let i = 0; i < 2; i++) B(g, 0.078, 0.012, 0.014, MAT.steel, 0, 0.07, -1.25 + i * 0.04);   // brake ports
+  Cyl(g, 0.024, 0.2, MAT.steel, 0, 0.07, 0.3);                            // buffer tube
+  B(g, 0.07, 0.15, 0.26, MAT.poly, 0, 0.0, 0.44);                         // stock
+  B(g, 0.076, 0.17, 0.03, MAT.dark, 0, 0.0, 0.58);                        // butt pad
+  // prominent holo / red-dot optic
+  const op = grp(g, 0, 0.225, -0.14);
+  B(op, 0.06, 0.014, 0.16, MAT.dark, 0, -0.045, 0);
+  B(op, 0.014, 0.09, 0.14, MAT.dark, -0.032, 0, 0); B(op, 0.014, 0.09, 0.14, MAT.dark, 0.032, 0, 0);
+  B(op, 0.07, 0.016, 0.14, MAT.dark, 0, 0.05, 0);                         // hood
+  B(op, 0.05, 0.08, 0.005, MAT.glass, 0, 0, -0.06); B(op, 0.008, 0.008, 0.006, MAT.dot, 0, 0.004, -0.063);
+  const bolt = grp(g, 0.05, 0.105, -0.03); B(bolt, 0.012, 0.03, 0.07, MAT.brass);   // bolt carrier in port
+  const mag = grp(g, 0, -0.16, -0.17);
+  B(mag, 0.06, 0.12, 0.1, MAT.dark, 0, 0.03, 0); B(mag, 0.06, 0.1, 0.1, MAT.dark, 0, -0.07, 0.014, -0.1);
+  B(mag, 0.062, 0.012, 0.104, trim, 0, -0.01, 0);
+  const muzzle = grp(g, 0, 0.07, -1.32), eject = grp(g, 0.05, 0.105, -0.03);
+  return { group: g, muzzle, eject, mag, slide: bolt, slideTravel: 0.07, trim: [trim], ejectType: 'rifle', ejectOnFire: true };
+}
+
+// Balance pass 2: Flint-Knock Pistol (gimmick). Wood stock + curved grip, brass bands/lock plate, exposed hammer, long barrel with a flared (trumpet) muzzle.
+// Single round, no magazine group. Muzzle only 0.62 m ahead of the grip.
+function buildFlintlock() {
+  const g = new THREE.Group(), trim = std('#ffffff', 0.3, 0.4, { emissive: '#ffffff', emissiveIntensity: 0.55 });
+  B(g, 0.05, 0.09, 0.4, MAT.wood, 0, 0.0, -0.12);                         // wooden body / forestock
+  B(g, 0.056, 0.17, 0.085, MAT.wood, 0, -0.1, 0.07, 0.35);                // curved pistol grip
+  B(g, 0.062, 0.05, 0.05, MAT.wood, 0, -0.19, 0.1, 0.35);                 // grip pommel (cap)
+  B(g, 0.064, 0.03, 0.04, MAT.brass, 0, -0.215, 0.105, 0.35);             // brass butt cap
+  B(g, 0.012, 0.012, 0.1, MAT.brass, 0, -0.05, -0.04);                    // trigger guard
+  B(g, 0.01, 0.03, 0.012, MAT.dark, 0, -0.03, -0.02);                     // trigger
+  B(g, 0.056, 0.05, 0.12, MAT.brass, 0, 0.04, -0.02);                     // brass lock plate
+  B(g, 0.058, 0.012, 0.1, trim, 0, 0.068, -0.02);                         // rarity trim on the lock
+  B(g, 0.036, 0.02, 0.03, MAT.dark, 0, 0.07, -0.1);                       // frizzen / pan
+  Cyl(g, 0.026, 0.46, MAT.steel, 0, 0.055, -0.35);                        // barrel
+  for (let i = 0; i < 3; i++) Cyl(g, 0.031, 0.025, MAT.brass, 0, 0.055, -0.22 - i * 0.14);   // brass bands
+  const flare = new THREE.Mesh(new THREE.CylinderGeometry(0.027, 0.048, 0.1, 12), MAT.brass);   // flared muzzle (wide end forward)
+  flare.rotation.x = Math.PI / 2; flare.position.set(0, 0.055, -0.62); flare.castShadow = true; g.add(flare);
+  B(g, 0.01, 0.02, 0.01, MAT.dark, 0, 0.1, -0.5);                         // front sight
+  const hammer = grp(g, 0, 0.1, 0.03);                                    // cocked hammer (kicks back = `slide`)
+  B(hammer, 0.016, 0.07, 0.018, MAT.dark, 0, 0.0, 0, -0.5); B(hammer, 0.02, 0.02, 0.03, MAT.steel, 0, 0.04, -0.03);
+  const muzzle = grp(g, 0, 0.055, -0.68), eject = grp(g, 0.03, 0.05, -0.02);
+  return { group: g, muzzle, eject, mag: null, slide: hammer, slideTravel: 0.05, trim: [trim], ejectType: 'small', ejectOnFire: false };
+}
+
+// Balance pass 2: Impulse Railgun (gimmick). Dual parallel rails with glowing cyan core strips (static emissive materials, no lights),
+// angular shroud, rarity-coloured trim strips on the rails, capacitor cell as the "magazine". Muzzle 1.22 m ahead of the grip.
+function buildRailgun() {
+  const g = new THREE.Group(), trim = std('#ffffff', 0.3, 0.4, { emissive: '#ffffff', emissiveIntensity: 0.7 });
+  const core = std('#38bdf8', 0.3, 0.3, { emissive: '#38bdf8', emissiveIntensity: 1.0 });
+  B(g, 0.08, 0.1, 0.4, MAT.gun, 0, 0.0, -0.1);                            // body
+  B(g, 0.056, 0.14, 0.07, MAT.poly, 0, -0.1, 0.04, 0.3);                  // grip
+  B(g, 0.012, 0.012, 0.1, MAT.poly, 0, -0.055, -0.1);                     // trigger guard
+  B(g, 0.01, 0.03, 0.012, MAT.dark, 0, -0.035, -0.075);                   // trigger
+  B(g, 0.084, 0.012, 0.3, trim, 0, 0.056, -0.1);                          // rarity trim line
+  B(g, 0.07, 0.07, 0.3, MAT.steel, 0, 0.0, -0.45);                        // central spine
+  for (const sx of [-1, 1]) {
+    B(g, 0.03, 0.045, 0.78, MAT.dark, sx * 0.05, 0.035, -0.8);            // rail
+    B(g, 0.012, 0.014, 0.74, core, sx * 0.05, 0.062, -0.8);               // glowing core strip (top)
+    B(g, 0.008, 0.012, 0.6, trim, sx * 0.068, 0.035, -0.8);               // rarity strip (outer side)
+    B(g, 0.034, 0.05, 0.03, MAT.steel, sx * 0.05, 0.035, -1.2);           // rail tip
+  }
+  for (let i = 0; i < 4; i++) B(g, 0.14, 0.02, 0.016, MAT.steel, 0, 0.035, -0.5 - i * 0.18);   // rail braces
+  B(g, 0.05, 0.03, 0.16, MAT.dark, 0, 0.1, -0.12);                        // top housing
+  B(g, 0.03, 0.012, 0.1, core, 0, 0.12, -0.12);                           // status strip
+  B(g, 0.056, 0.12, 0.3, MAT.poly, 0, 0.0, 0.3);                          // stock
+  B(g, 0.06, 0.13, 0.025, MAT.dark, 0, 0.0, 0.46);                        // butt pad
+  B(g, 0.03, 0.03, 0.2, core, 0, 0.0, 0.3);                               // cyan vent strip
+  const mag = grp(g, 0, -0.1, -0.2);                                      // capacitor cell
+  B(mag, 0.05, 0.1, 0.1, MAT.dark, 0, 0, 0); B(mag, 0.052, 0.04, 0.102, core, 0, -0.03, 0); B(mag, 0.054, 0.012, 0.104, MAT.steel, 0, -0.056, 0);
+  const muzzle = grp(g, 0, 0.035, -1.22), eject = grp(g, 0.04, 0.04, -0.05);
+  return { group: g, muzzle, eject, mag, trim: [trim], ejectType: 'small', ejectOnFire: false };
+}
+
+export const BUILDERS = { pistol: buildPistol, ar: buildAR, shotgun: buildShotgun, smg: buildSMG, sniper: buildSniper, heavy_ar: buildHeavyAR, flintlock: buildFlintlock, railgun: buildRailgun };
+const FLASH_SCALE = { pistol: 0.4, ar: 0.55, shotgun: 0.75, smg: 0.42, sniper: 0.85, heavy_ar: 0.7, flintlock: 1.05, railgun: 0.6 };
 const ease = (x) => x * x * (3 - 2 * x);
 
 // ---------------------------------------------------------------- animation rig
@@ -208,7 +299,7 @@ export class WeaponRig {
     this.pumpBase = this.pump ? this.pump.position.z : 0;
     this.kick = 0; this.slideK = 0; this.flashT = 0;
     this.pumpT = -1; this.reloadT = -1; this.reloadDur = 1; this.drawT = 1; this.drawDur = 0.3; this.magDropped = false;
-    this.flashColor = '#ffb347';
+    this.flashColor = id === 'railgun' ? '#38bdf8' : '#ffb347';
   }
   setRarityColor(hex) { for (const m of this.trim) { m.color.set(hex); m.emissive.set(hex); } }
   fire() {

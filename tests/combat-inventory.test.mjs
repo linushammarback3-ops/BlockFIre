@@ -110,8 +110,8 @@ ok(e0('A', 'vitals') === v1, 'useHeal with an empty slot does nothing');
 
 // stack to 3 (+ refusal of the 4th), cooldown, never waste at full shield
 const got = [];
-for (let i = 0; i < 4; i++) { items = await openCrate('A', 0.1); got.push(itemOf(items, 'shield25')); }
-for (let i = 0; i < 3; i++) await interact('A', got[i].id);
+// Crates are far apart on the big map, so each item is picked up right after its own crate opens (A stands beside it).
+for (let i = 0; i < 4; i++) { items = await openCrate('A', 0.1); got.push(itemOf(items, 'shield25')); if (i < 3) await interact('A', got[i].id); }
 ok(healOf('A').type === 'shield25' && healOf('A').n === 3, 'same type stacks up to 3');
 await interact('A', got[3].id);
 ok(healOf('A').n === 3 && toasts('A').at(-1).includes('stack is full'), '4th item refused: stack is full');
@@ -119,10 +119,9 @@ ok(!ev(S.A, 'lootGone').slice(-1).some((g) => g.id === got[3].id), 'refused item
 
 const vv = e0('A', 'vitals'); S.A.send('useHeal'); S.A.send('useHeal'); await adv(80);
 ok(e0('A', 'vitals') === vv + 1 && healOf('A').n === 2, 'two rapid uses: second is blocked by the 700 ms cooldown');
-await adv(800); S.A.send('useHeal'); await adv(80);
-ok(ev(S.A, 'vitals').at(-1).shield === 50, 'shield is capped at 50');
+ok(ev(S.A, 'vitals').at(-1).shield === 50, 'shield is capped at 50 (27 + 25 -> 50)');
 await adv(800); const vFull = e0('A', 'vitals'); S.A.send('useHeal'); await adv(80);
-ok(e0('A', 'vitals') === vFull && healOf('A').n === 1 && toasts('A').at(-1).includes('already full'), 'shield cell is not wasted at full shield');
+ok(e0('A', 'vitals') === vFull && healOf('A').n === 2 && toasts('A').at(-1).includes('already full'), 'shield cell is not wasted at full shield');
 
 // swap: different type drops the old stack, medkit goes in
 items = await openCrate('A', 0.5);                              // forced roll: medkit (tier 1 crates only)
@@ -132,7 +131,7 @@ const spawned0 = ev(S.A, 'lootSpawn').length;
 await interact('A', kit.id);
 ok(healOf('A').type === 'medkit' && healOf('A').n === 1, 'picking up a different type swaps it into the slot');
 const dropped = ev(S.A, 'lootSpawn').slice(spawned0).filter((i) => i.kind === 'item' && i.type === 'shield25');
-ok(dropped.length === 1, 'the old stack (1 Shield Cell) dropped on the floor');
+ok(dropped.length === 2, 'the old stack (2 Shield Cells) dropped on the floor');
 await adv(600); ok(healOf('A').type === 'medkit', 'dropped stack is not re-picked automatically');
 
 // medkit heals HP

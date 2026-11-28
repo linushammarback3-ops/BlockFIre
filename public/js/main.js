@@ -219,6 +219,13 @@ function teleportTo(x, y, z, e) {
   epoch = e;
 }
 socket.on('correct', ({ x, y, z, epoch: e }) => teleportTo(x, y, z, e));
+// Railgun impulse: the server shoves us along the shot direction. Additive so it stacks with current momentum.
+socket.on('knockback', ({ vx, vy, vz }) => {
+  if (![vx, vy, vz].every(Number.isFinite)) return;
+  me.vx += vx; me.vy += vy; me.vz += vz;
+  if (vy > 0) me.grounded = false;
+  SFX.knock();
+});
 socket.on('toast', toast);
 socket.on('disconnect', () => { msg.textContent = 'Disconnected from server'; });
 socket.on('scores', (s) => { scores = s; updateLeader(); if ($('score').style.display === 'block') renderScores(); });
@@ -511,6 +518,11 @@ function tryFire(now) {
     const e = [o[0] + d[0] * h.t, o[1] + d[1] * h.t, o[2] + d[2] * h.t];
     if (h.kind === 'world') drawShotEnd(tFrom, [...e, 1, ...h.n], tracerColor(st));
     else drawShotEnd(tFrom, [...e, 0], tracerColor(st));   // player hits: no predicted blood (server `hit` draws it)
+  }
+  // Self-knockback (Flint-Knock Pistol): launch the shooter backwards along -aim. Server only sanity-checks the resulting movement.
+  if (st.selfKnockback) {
+    me.vx -= camDir[0] * st.selfKnockback; me.vy -= camDir[1] * st.selfKnockback; me.vz -= camDir[2] * st.selfKnockback;
+    if (-camDir[1] > 0) me.grounded = false;
   }
   myChar.fire();
   SFX.shot(w.id, 0.9);
