@@ -23,7 +23,7 @@ renderer.shadowMap.type = THREE.PCFSoftShadowMap;
 document.body.prepend(renderer.domElement);
 
 const scene = new THREE.Scene();
-const camera = new THREE.PerspectiveCamera(75, innerWidth / innerHeight, 0.1, 400);
+const camera = new THREE.PerspectiveCamera(75, innerWidth / innerHeight, 0.1, 700);
 const { colliders, update: updateWorld } = buildWorld(scene);
 // Soft environment reflections so the metallic weapon meshes read as metal (Lambert world/characters are unaffected).
 const pmrem = new THREE.PMREMGenerator(renderer);

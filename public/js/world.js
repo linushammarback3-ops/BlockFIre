@@ -57,11 +57,11 @@ function worldUV(geo, w, h, d, tile = 4) {
 export function buildWorld(scene) {
   const colliders = [];
   const horizon = '#bcd6ee';
-  scene.fog = new THREE.Fog(horizon, 80, 230);
+  scene.fog = new THREE.Fog(horizon, 140, 420);
 
   // ---- sky dome (gradient + sun glow) ----
   const sunDir = new THREE.Vector3(50, 90, 30).normalize();
-  const sky = new THREE.Mesh(new THREE.SphereGeometry(300, 32, 16), new THREE.ShaderMaterial({
+  const sky = new THREE.Mesh(new THREE.SphereGeometry(550, 32, 16), new THREE.ShaderMaterial({
     side: THREE.BackSide, depthWrite: false, fog: false,
     uniforms: { top: { value: new THREE.Color('#4d86c8') }, bot: { value: new THREE.Color(horizon) }, sun: { value: sunDir } },
     vertexShader: 'varying vec3 v; void main(){ v = normalize(position); gl_Position = projectionMatrix * modelViewMatrix * vec4(position,1.); }',
@@ -72,7 +72,7 @@ export function buildWorld(scene) {
   // ---- distant skyline silhouettes ----
   const skyMat = new THREE.MeshLambertMaterial({ color: '#7f93ab' });
   for (let i = 0; i < 44; i++) {
-    const a = (i / 44) * Math.PI * 2 + Math.random() * 0.1, r = 105 + Math.random() * 40, h = 14 + Math.random() * 36, w = 8 + Math.random() * 12;
+    const a = (i / 44) * Math.PI * 2 + Math.random() * 0.1, r = 210 + Math.random() * 50, h = 14 + Math.random() * 36, w = 8 + Math.random() * 12;
     const m = new THREE.Mesh(new THREE.BoxGeometry(w, h, w), skyMat);
     m.position.set(Math.cos(a) * r, h / 2 - 1, Math.sin(a) * r); scene.add(m);
   }
@@ -83,7 +83,7 @@ export function buildWorld(scene) {
   sun.position.set(50, 90, 30);
   sun.castShadow = true;
   sun.shadow.mapSize.set(2048, 2048);
-  Object.assign(sun.shadow.camera, { left: -85, right: 85, top: 85, bottom: -85, near: 1, far: 250 });
+  Object.assign(sun.shadow.camera, { left: -145, right: 145, top: 145, bottom: -145, near: 1, far: 350 });
   sun.shadow.bias = -0.0005;
   scene.add(sun);
 
@@ -92,7 +92,7 @@ export function buildWorld(scene) {
   const ground = new THREE.Mesh(new THREE.PlaneGeometry(MAP.BOUNDS * 2 + 4, MAP.BOUNDS * 2 + 4), new THREE.MeshLambertMaterial({ map: gt }));
   ground.rotation.x = -Math.PI / 2; ground.receiveShadow = true;
   scene.add(ground); colliders.push(ground);
-  const outer = new THREE.Mesh(new THREE.CircleGeometry(400, 32), new THREE.MeshLambertMaterial({ color: '#4d5a52' }));
+  const outer = new THREE.Mesh(new THREE.CircleGeometry(650, 32), new THREE.MeshLambertMaterial({ color: '#4d5a52' }));
   outer.rotation.x = -Math.PI / 2; outer.position.y = -0.05; scene.add(outer);
 
   // ---- boxes ----
