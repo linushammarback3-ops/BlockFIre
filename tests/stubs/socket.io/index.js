@@ -1,6 +1,6 @@
 export class Server {
   constructor(){ this.sockets=new Map(); this.onConn=null; globalThis.__io=this;
-    this.volatile={emit:()=>{}}; }
+    this.lastSnapshot=null; this.volatile={emit:(ev,d)=>{ if(ev==='snapshot') this.lastSnapshot=d; }}; }   // keep only the latest snapshot (tests read io.lastSnapshot)
   on(ev,fn){ if(ev==='connection') this.onConn=fn; }
   emit(ev,d){ for(const s of this.sockets.values()) s.recv(ev,d); }
   to(id){ return { emit:(ev,d)=>{ const s=this.sockets.get(id); if(s) s.recv(ev,d); } }; }

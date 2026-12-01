@@ -20,6 +20,26 @@ function nameSprite(text) {
   return sp;
 }
 
+// Phase 6 champion crown: a tiny procedural gold crown (octagonal band + 5 pyramid spikes = 6 low-poly meshes). Geometries and the
+// material are shared by every character and created lazily on the first champion. Opaque Lambert only: no lights, no additive glow.
+let crownAssets = null;
+function buildCrown() {
+  crownAssets ||= {
+    band: new THREE.CylinderGeometry(0.25, 0.27, 0.1, 8),
+    spike: new THREE.CylinderGeometry(0, 0.065, 0.2, 4),          // radiusTop 0 = a 4-sided cone
+    mat: new THREE.MeshLambertMaterial({ color: '#ffc933', emissive: '#5a3d00' }),
+  };
+  const g = new THREE.Group();
+  g.add(new THREE.Mesh(crownAssets.band, crownAssets.mat));
+  for (let i = 0; i < 5; i++) {
+    const a = (i / 5) * Math.PI * 2, sp = new THREE.Mesh(crownAssets.spike, crownAssets.mat);
+    sp.position.set(Math.sin(a) * 0.21, 0.15, Math.cos(a) * 0.21);
+    g.add(sp);
+  }
+  g.position.set(0, 0.55, 0);                                       // head-local: just above the cap (cap top = 0.48)
+  return g;
+}
+
 export function createCharacter(colorHex, name = null, fx = null) {
   const root = new THREE.Group();
   const rig = new THREE.Group();
@@ -78,12 +98,21 @@ export function createCharacter(colorHex, name = null, fx = null) {
 
   let phase = 0;
   let crouchK = 0, deadK = 0, dead = false;
+  let champ = false, crown = null, crownT = 0;
 
   const nameplate = root.children.find((c) => c.isSprite);
 
   return {
     group: root,
     get weaponRig() { return cur; },
+    get isChampion() { return champ; },
+    get crown() { return crown; },
+    // Phase 6: previous round's winner wears a gold crown (hidden while dead, restored on respawn).
+    setChampion(isChamp) {
+      champ = !!isChamp;
+      if (champ && !crown) { crown = buildCrown(); head.add(crown); }
+      if (crown) crown.visible = champ && !dead;
+    },
     setWeapon(id, rarity = 'common', drawTime = 0.3) {
       if (!fx) return;
       if (!id) { if (cur) cur.group.visible = false; cur = null; curId = null; curRar = null; return; }   // empty hands
@@ -106,6 +135,7 @@ export function createCharacter(colorHex, name = null, fx = null) {
       dead = d;
       if (cur) cur.group.visible = !d;
       if (nameplate) nameplate.visible = !d;
+      if (crown) crown.visible = champ && !d;
     },
     muzzleWorld(out) {
       root.updateMatrixWorld(true);
@@ -138,6 +168,11 @@ export function createCharacter(colorHex, name = null, fx = null) {
       aim.rotation.x = s.pitch;
       armL.rotation.set(Math.PI / 2 + s.pitch, 0, 0.85);   // left hand reaches the handguard
       armR.rotation.set(Math.PI / 2 + s.pitch, 0, -0.5);   // right hand on the grip
+      if (crown && crown.visible) {                       // gentle spin + bob (cheap transform only)
+        crownT += dt;
+        crown.rotation.y = crownT * 1.1;
+        crown.position.y = 0.55 + Math.sin(crownT * 2.2) * 0.012;
+      }
       if (cur) cur.update(dt);
     },
   };

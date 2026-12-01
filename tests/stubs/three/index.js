@@ -5,5 +5,5 @@ class Mat { constructor(o={}){Object.assign(this,o);this.color={set(){},};this.e
 const geo = class { constructor(...a){this.parameters={};} };
 export const Group=Obj, Mesh=class extends Obj{constructor(g,m){super();this.geometry=g;this.material=m;}}, Sprite=class extends Obj{constructor(m){super();this.material=m;}}, Points=Obj, PointLight=class extends Obj{constructor(){super();this.color={set(){}};this.intensity=0;}};
 export const BoxGeometry=geo,CylinderGeometry=geo,SphereGeometry=geo,CircleGeometry=geo,BufferGeometry=class{setAttribute(){} attributes={position:{}}},BufferAttribute=class{};
-export const MeshStandardMaterial=Mat,MeshBasicMaterial=Mat,SpriteMaterial=Mat,PointsMaterial=Mat,CanvasTexture=class{};
+export const MeshLambertMaterial=Mat,Color=class{constructor(c){this.c=c;} multiplyScalar(){return this;}},MeshStandardMaterial=Mat,MeshBasicMaterial=Mat,SpriteMaterial=Mat,PointsMaterial=Mat,CanvasTexture=class{};
 export const Vector3=V3,Quaternion=class{},AdditiveBlending=2;

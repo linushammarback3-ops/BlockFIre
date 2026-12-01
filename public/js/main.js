@@ -145,6 +145,7 @@ function readInput() {
 const socket = io();
 const remotes = new Map(); // id -> { char, cur, target, w, dead, name }
 let scores = [];
+let championId = null;      // Phase 6: socket id of the previous round's winner (server-authoritative), or null
 let srvOffset = 0, rtt = 0;
 const serverNow = () => Date.now() + srvOffset;
 function timeSync() {
@@ -153,11 +154,20 @@ function timeSync() {
 }
 setInterval(() => { if (joined) timeSync(); }, 2000);
 
+// Phase 6: put the crown on the champion (me and/or a remote) and take it off everyone else. `undefined` = field absent, ignore.
+function applyChampion(id) {
+  if (id === undefined) return;
+  championId = id ?? null;
+  if (myChar) myChar.setChampion(championId !== null && championId === myId);
+  for (const [rid, r] of remotes) r.char.setChampion(championId !== null && rid === championId);
+}
+
 function addRemote(p) {
   if (p.id === myId || remotes.has(p.id)) return;
   const char = createCharacter(p.color, p.name, fx);
   char.setWeapon(p.w, p.r || 'common', 0.01);
   char.setDead(!!p.dead);
+  char.setChampion(!!p.champ);
   scene.add(char.group);
   remotes.set(p.id, { char, cur: { ...p }, target: { ...p }, w: p.w, r: p.r || 'common', dead: !!p.dead, name: p.name });
   $('count').textContent = remotes.size + 1;
@@ -177,7 +187,7 @@ function applyLoadout(weapons, s) {
   buildHotbar(); updateHud();
 }
 
-socket.on('init', ({ id, spawn, players, weapons, slot: s, hp: h, shield: sh, heal, serverTime, crates, loot: lootList, round: rinfo }) => {
+socket.on('init', ({ id, spawn, players, weapons, slot: s, hp: h, shield: sh, heal, serverTime, crates, loot: lootList, round: rinfo, champion }) => {
   myId = id;
   healSlot = heal || null;
   const mine = players.find((p) => p.id === id);
@@ -186,6 +196,7 @@ socket.on('init', ({ id, spawn, players, weapons, slot: s, hp: h, shield: sh, he
   Object.assign(me, createPlayerState(spawn.x, spawn.y, spawn.z));
   prev = { x: me.x, y: me.y, z: me.z };
   players.forEach(addRemote);
+  applyChampion(champion ?? rinfo?.champion ?? null);
   hp = h; shield = sh;
   applyLoadout(weapons, s);
   crates.forEach((c) => loot.addCrate(c));
@@ -202,9 +213,11 @@ socket.on('playerJoined', addRemote);
 socket.on('playerLeft', (id) => {
   const r = remotes.get(id);
   if (r) { scene.remove(r.char.group); remotes.delete(id); }
+  if (id === championId) championId = null;                       // the crown leaves with its owner
   $('count').textContent = remotes.size + 1;
 });
-socket.on('snapshot', ({ players }) => {
+socket.on('snapshot', ({ players, champion }) => {
+  if (champion !== undefined && (champion ?? null) !== championId) applyChampion(champion);
   for (const p of players) {
     const r = remotes.get(p.id);
     if (!r) continue;
@@ -357,9 +370,9 @@ socket.on('respawn', ({ x, y, z, epoch: e, hp: h, shield: s, weapons, slot: sl, 
 });
 
 // --- Phase 4: rounds + streak banners ---
-socket.on('roundEnd', (info) => { applyRound(info); SFX.roundEnd(); });
+socket.on('roundEnd', (info) => { applyRound(info); applyChampion(info.champion); SFX.roundEnd(); });
 socket.on('roundStart', (info) => {
-  applyRound(info);
+  applyRound(info); applyChampion(info.champion);
   $('streak').textContent = '';
   toast(`Round ${info.n} — go!`); SFX.roundStart();
 });
@@ -643,7 +656,11 @@ function renderScores() {
   const body = $('scorebody'); body.innerHTML = '';
   for (const s of rows) {
     const tr = document.createElement('tr'); if (s.id === myId) tr.className = 'me';
-    for (const v of [s.name, s.kills, s.deaths, s.id === myId ? Math.round(rtt) : s.ping]) { const td = document.createElement('td'); td.textContent = v; tr.appendChild(td); }
+    [s.name, s.kills, s.deaths, s.id === myId ? Math.round(rtt) : s.ping].forEach((v, i) => {
+      const td = document.createElement('td'); td.textContent = v;
+      if (i === 0 && s.champ) { const b = document.createElement('span'); b.className = 'champ'; b.textContent = 'CHAMPION'; td.appendChild(b); }   // Phase 6 badge
+      tr.appendChild(td);
+    });
     body.appendChild(tr);
   }
 }
@@ -681,11 +698,13 @@ function showRoundEnd(info) {
   mouseHeld = false; $('prompt').style.display = 'none';
   $('rtitle').textContent = `ROUND ${r.n} COMPLETE`;
   $('rwinner').textContent = r.draw ? 'No winner' : (r.winnerId === myId ? 'You win!' : `${r.podium[0].name} wins`);
+  $('rchamp').style.display = r.draw ? 'none' : 'inline-block';                       // Phase 6: the winner is crowned champion
   $('rreason').textContent = r.draw ? 'Nobody scored this round' : r.reason === 'kills' ? `First to ${info.killLimit} kills` : 'Time limit reached';
   for (const i of [1, 0, 2]) {                                   // classic podium order: 2nd, 1st, 3rd
     const e = r.podium[i]; if (!e) continue;
     const d = document.createElement('div'); d.className = `pod p${i + 1}${e.id === myId ? ' me' : ''}`;
     const n = document.createElement('div'); n.className = 'pn'; n.textContent = e.name;
+    if (i === 0 && !r.draw) { const cb = document.createElement('span'); cb.className = 'champ'; cb.textContent = 'CHAMPION'; n.appendChild(cb); }
     const k = document.createElement('div'); k.className = 'pk'; k.textContent = `${e.kills} kills · ${e.deaths} deaths`;
     const b = document.createElement('div'); b.className = 'bar'; b.textContent = i + 1;
     d.append(n, k, b); pod.appendChild(d);
@@ -846,4 +865,4 @@ function frame(now) {
 requestAnimationFrame(frame);
 
 // Debug handle for automated tests / console poking.
-window.__bf = { get round() { return round; }, get scopeK() { return scopeK; }, setView(y, p) { yaw = y; pitch = p; }, fx, get adsK() { return adsK; }, me, remotes, get inv() { return inv; }, get hp() { return hp; }, get dead() { return dead; }, get slot() { return slot; }, socket, camera, scene, loot, get crates() { return loot.crates; } };
+window.__bf = { get round() { return round; }, get championId() { return championId; }, get scopeK() { return scopeK; }, setView(y, p) { yaw = y; pitch = p; }, fx, get adsK() { return adsK; }, me, remotes, get inv() { return inv; }, get hp() { return hp; }, get dead() { return dead; }, get slot() { return slot; }, socket, camera, scene, loot, get crates() { return loot.crates; } };

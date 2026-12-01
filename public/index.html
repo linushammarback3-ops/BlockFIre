@@ -133,6 +133,10 @@
   .pod .bar { border-radius: 3px 3px 0 0; display: grid; place-items: center; font-size: 30px; font-weight: 900; color: #15171b; text-shadow: none; }
   .pod.p1 .bar { height: 104px; background: #ffb703; } .pod.p2 .bar { height: 76px; background: #cbd5e1; } .pod.p3 .bar { height: 54px; background: #cd7f32; }
   .pod.me .pn { color: var(--accent); }
+  /* Phase 6: round-winner badge (scoreboard name cell, podium, round-end card) */
+  .champ, #rchamp { display: inline-block; padding: 1px 6px; border-radius: 3px; background: #ffc933; color: #2a1d00; font-size: 10px; font-weight: 800; letter-spacing: 1px; line-height: 1.5; vertical-align: middle; text-shadow: none; }
+  td .champ { margin-left: 8px; } .pod .pn .champ { display: block; margin: 3px auto 0; width: max-content; }
+  #rchamp { display: none; margin: 0 0 4px; }
   #rnext { margin-top: 14px; font-size: 14px; opacity: .85; } #rcount { color: var(--accent); font-weight: 800; }
 
   #death { position: absolute; inset: 0; display: none; text-align: center; background: radial-gradient(ellipse at center, rgba(0,0,0,0) 30%, rgba(80,0,0,.55)); }
@@ -209,7 +213,7 @@
   <div id="stats">Speed <b id="speed">0.0</b> m/s &nbsp;·&nbsp; Sprint <span id="sprint">100%</span> &nbsp;·&nbsp; Players <span id="count">1</span><div id="hops"></div></div>
   <div id="score"><h2>Scoreboard</h2><table><thead><tr><th>Player</th><th>Kills</th><th>Deaths</th><th>Ping</th></tr></thead><tbody id="scorebody"></tbody></table></div>
   <div id="death"><h2>ELIMINATED</h2><p id="dby"></p><p>Respawning in <span id="dtimer">3.0</span></p></div>
-  <div id="roundend"><div class="rcard"><div id="rtitle"></div><div id="rwinner"></div><div id="rreason"></div><div id="podium"></div><div id="rnext">Next round in <span id="rcount">8</span>s</div></div></div>
+  <div id="roundend"><div class="rcard"><div id="rtitle"></div><div id="rwinner"></div><span id="rchamp">CHAMPION</span><div id="rreason"></div><div id="podium"></div><div id="rnext">Next round in <span id="rcount">8</span>s</div></div></div>
 </div>
 
 <div id="pause" class="modal">

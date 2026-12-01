@@ -56,18 +56,22 @@ function safeSpawn(self) {
 // phase 'ended' : podium overlay for MATCH.intermissionMs; combat + looting are frozen, then startRound() resets everything.
 const match = { n: 1, phase: 'live', endsAt: now() + MATCH.roundMs, intermissionEnds: 0, result: null };
 const isLive = () => match.phase === 'live';
+// Phase 6: round-winner cosmetics. The previous round's winner (socket id) wears the champion crown until another player wins a
+// round, a round ends in a draw, or the champion leaves. Purely cosmetic: it never touches combat, loot or movement.
+let currentChampionId = null;
 const roundInfo = () => ({
   n: match.n, phase: match.phase, endsAt: match.endsAt, intermissionEnds: match.intermissionEnds,
   timeLimit: MATCH.roundMs, killLimit: MATCH.killLimit, result: match.phase === 'ended' ? match.result : null,
+  champion: currentChampionId,
 });
 const ranked = () => [...players.values()].sort((a, b) => b.kills - a.kills || a.deaths - b.deaths);
 
 const weaponInfo = (p) => p.weapons.map((w) => (w ? { ...w } : null));
 const curW = (p) => p.weapons[p.slot] || null;
-const publicInfo = (p) => ({ id: p.id, name: p.name, color: p.color, w: curW(p)?.id ?? null, r: curW(p)?.rarity ?? 'common', dead: p.dead, ...p.state });
+const publicInfo = (p) => ({ id: p.id, name: p.name, color: p.color, w: curW(p)?.id ?? null, r: curW(p)?.rarity ?? 'common', dead: p.dead, champ: p.id === currentChampionId, ...p.state });
 
 function scoreboard() {
-  return [...players.values()].map((p) => ({ id: p.id, name: p.name, kills: p.kills, deaths: p.deaths, ping: p.ping }));
+  return [...players.values()].map((p) => ({ id: p.id, name: p.name, kills: p.kills, deaths: p.deaths, ping: p.ping, champ: p.id === currentChampionId }));
 }
 
 function resetLife(p) {
@@ -252,6 +256,7 @@ function endRound(reason) {
   match.phase = 'ended';
   match.intermissionEnds = now() + MATCH.intermissionMs;
   match.result = { n: match.n, reason, draw, winnerId: draw ? null : podium[0].id, podium };
+  currentChampionId = match.result.winnerId;                              // Phase 6: new winner takes the crown; a draw (no winner) clears it
   io.emit('roundEnd', roundInfo());
   io.emit('scores', scoreboard());
   console.log(`# round ${match.n} over (${reason}) winner: ${draw ? '-' : podium[0].name}`);
@@ -464,7 +469,7 @@ io.on('connection', (socket) => {
       weapons: weaponInfo(p), slot: p.slot, hp: p.hp, shield: p.shield, serverTime: now(),
       crates: crates.map((c) => ({ id: c.id, x: c.x, y: c.y, z: c.z, tier: c.tier, open: c.open })),
       loot: [...loot.values()].map(lootInfo),
-      round: roundInfo(),
+      round: roundInfo(), champion: currentChampionId,
     });
     socket.broadcast.emit('playerJoined', publicInfo(p));
     io.emit('scores', scoreboard());
@@ -535,6 +540,7 @@ io.on('connection', (socket) => {
     const p = players.get(socket.id);
     if (!p) return;
     players.delete(socket.id);
+    if (currentChampionId === socket.id) currentChampionId = null;        // Phase 6: the crown does not outlive its owner
     io.emit('playerLeft', socket.id);
     io.emit('scores', scoreboard());
     console.log(`- ${p.name} left (${players.size} online)`);
@@ -576,7 +582,7 @@ setInterval(() => {
       yaw: round(s.yaw), pitch: round(s.pitch), crouch: s.crouch, grounded: s.grounded, w: curW(p)?.id ?? null, r: curW(p)?.rarity ?? 'common', dead: p.dead,
     };
   });
-  io.volatile.emit('snapshot', { players: list });
+  io.volatile.emit('snapshot', { players: list, champion: currentChampionId });
 }, 1000 / TICK_RATE);
 
 server.listen(PORT, () => console.log(`Blockfire running → http://localhost:${PORT}`));

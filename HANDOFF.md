@@ -1,6 +1,6 @@
-# Blockfire: Handoff Notes (state after Phase 4)
+# Blockfire: Handoff Notes (state after Phase 6)
 
-Written so another dev/AI can continue with only this file and the code. Read sections 1-2 first, 4 for what Phase 4 added, 9 before touching anything.
+Written so another dev/AI can continue with only this file and the code. Read sections 1-2 first, 4 for what Phase 4 added, **4b for Phase 6 (champion cosmetics)**, 9 before touching anything.
 
 ## 1. What the project is
 Web-based 3D third-person **PvP-only** looter shooter. Blocky low-poly characters, detailed procedural weapons, medium-detail arena.
@@ -18,7 +18,7 @@ shared/ is imported by both sides (client reaches it at /shared/...). Server lis
 - public/js/world.js     Procedural textures, sky, animated jump pads
 - public/js/loot.js      Crate + floor-item visuals, nearest-interactable query (reads BUILDERS automatically -> new weapons appear as floor items with no change)
 - public/js/weapons.js   WeaponRig (meshes/anim) + FX (tracers, impacts, debris, pooled muzzle lights); **buildSMG, buildSniper**
-- public/js/character.js Blocky rig, weapon mount, animations (lazy-creates one WeaponRig per weapon id)
+- public/js/character.js Blocky rig, weapon mount, animations (lazy-creates one WeaponRig per weapon id); **Phase 6: `setChampion()` gold crown**
 - public/js/audio.js     Procedural WebAudio (no asset files); **new: smg/sniper shots, bolt, scope, rare chime, streak sting, round start/end**
 - tests/                 Dependency-free suites + stub modules (see section 7). `npm test`
 
@@ -30,7 +30,8 @@ Naming trap: on the **server** `round()` is a number-rounding helper and the mat
 - **Task 1**: Skill-based **manual** bhop. inp.jump is an edge (one press = one jump), 0.11 s jump buffer, a timed hop on the landing tick gets x1.03 up to SOFT_CAP 16, otherwise friction applies immediately. Space and wheel-down both jump.
 - **Phase 2**: Server-authoritative hitscan (lag-compensated), 3 archetypes (pistol/AR/shotgun), ADS, recoil, tracers, hit markers, damage numbers, kill feed, scoreboard, death cam, procedural audio.
 - **Phase 3 + cleanup**: server-synced loot crates, rarity, hotbar, pickups, point-blank/corner-peek fix, performance cleanup (section 3).
-- **Phase 4 (this state)**: SMG + marksman rifle, 5-min / 15-kill rounds with podium + full reset, kill-streak banners, rare-weapon chime, top-edge loot compass (section 4).
+- **Phase 4**: SMG + marksman rifle, 5-min / 15-kill rounds with podium + full reset, kill-streak banners, rare-weapon chime, top-edge loot compass (section 4).
+- **Phase 6 (this state)**: round-winner cosmetics: the previous round's winner wears a gold crown + `CHAMPION` badge until another player wins a round, a round is a draw, or they leave (section 4b). (Phase 5 is not described in this file; the Phase 3-5 invariants in section 3.4 and the task brief still apply.)
 
 ## 3. Phase 3 behaviour that MUST stay intact (unchanged in Phase 4)
 ### 3.1 Point-blank / corner-peek fix
@@ -89,11 +90,23 @@ Tracked per player: `streak` (kills since last death) and `multi` (kills chained
 ### 4.7 HUD layout (index.html)
 `#top` stack (top centre): `#roundhud` (Round N, mm:ss timer that turns red + pulses in the last 30 s, leader line "★ Name 7 / 15 · You 4", or "First to 15 kills" when nobody scored) over `#compass`. `#msg` toast moved down to top:104px to clear it. `#streak` banners at 19 % height. `#scope` below the HUD widgets; `#roundend` overlay is **after** `#death` in DOM so it paints above the death screen. Player names are always inserted with `textContent` (never innerHTML).
 
+## 4b. Phase 6: round-winner cosmetics (champion)
+Purely cosmetic: no combat, loot, movement or balance change.
+### Server (server/index.js)
+- Module state `currentChampionId` (socket id, or null), declared next to `match`. **Set in `endRound()`** to `match.result.winnerId` (so a new winner replaces the old champion = "loses the next round"; a draw gives `winnerId = null` and therefore clears it). **Cleared in the `disconnect` handler** when the champion leaves. It is *not* touched by `startRound()`: the champion keeps the crown through the whole next round until that round's `endRound`.
+- Broadcast: `roundInfo()` now has `champion` (so `init.round`, `roundStart`, `roundEnd` all carry it); `init` also has a top-level `champion`; `publicInfo(p)` has `champ: bool` (so `init.players[]` and `playerJoined`); `scoreboard()` rows have `champ: bool`; `snapshot` has top-level `champion` (only sent while >= 2 players). `playerLeft` is unchanged (still just the id); the clear reaches clients through the `scores` + next `snapshot`, and the client also clears its own `championId` when that id leaves.
+### Client
+- `public/js/character.js`: `createCharacter().setChampion(bool)`, plus read-only `isChampion` and `crown`. The crown is built **lazily on the first `setChampion(true)`** and parented to the head group: one group, 6 low-poly meshes (8-sided gold band + 5 four-sided spikes, `CylinderGeometry(0, r, h, 4)` cones), geometries + one `MeshLambertMaterial` (gold, small emissive tint) cached at module level and shared by every character. Opaque, no lights, no additive blending. `setDead(true)` hides it, `setDead(false)` restores it if still champion; `update()` gives it a slow spin + 1 cm bob while visible.
+- `public/js/main.js`: `championId` + `applyChampion(id)` (sets the crown on `myChar` / each remote, `undefined` = field absent -> ignored). Called from `init`, `roundEnd`, `roundStart`, and `snapshot` (only when the value changed); `addRemote` uses `p.champ`; `playerLeft` clears `championId` if it was that player. `renderScores()` appends a `.champ` badge span to the champion's name cell in `#score`; `showRoundEnd()` shows `#rchamp` (new element after `#rwinner`) unless the round was a draw, and puts the badge under the 1st-place podium name. Debug: `__bf.championId`.
+- `public/index.html`: `.champ` / `#rchamp` badge CSS (gold pill, `CHAMPION`) and the `#rchamp` span.
+- Not done (brief title mentioned them as examples, task list did not): particle trail / aura / kill-effect tint. Add them inside `character.js` if wanted, but keep the Phase 3-5 rules (no new lights, no additive meshes; reuse FX pools).
+
 ## 5. Protocol (server <-> client)
 Client -> server: join, state(30 Hz), fire{o,d,seed,t,ads}, reload, switch{slot}, interact{k:'crate'|'loot', id}, dropWeapon, unstuck, timeSync(ack), ping. (unchanged)
 Server -> client: init{..., crates[], loot[], **round**}, playerJoined, playerLeft, snapshot(20 Hz), correct, shot, hit, hurt, kill, died, respawn, ammo, reloadStart, weapon{id,w,r}, inv{weapons,slot,keepState?}, vitals{hp,shield}, crateState{id,open}, lootSpawn{...,from}, lootGone{id}, scores, toast, plus **new**:
 - `roundEnd` / `roundStart` payload = roundInfo: `{ n, phase, endsAt, intermissionEnds, timeLimit, killLimit, result }` (`result` only when ended: `{ n, reason, draw, winnerId, podium[] }`). `endsAt` / `intermissionEnds` are **server-clock ms**; the client compares with `serverNow()` (offset kept by timeSync).
 - `streak { id, name, tier, label, streak, multi }`.
+- **Phase 6**: `champion` (socket id | null) on `init`, `init.round`/`roundStart`/`roundEnd` (roundInfo) and `snapshot`; `champ: bool` on `init.players[]`, `playerJoined` and every `scores` row.
 Round reset also reuses existing events: one `respawn` per player, `lootGone` per floor item, `crateState{open:false}`.
 Movement is still client-predicted with speed/bounds sanity checks; only combat, loot and match flow are authoritative.
 
@@ -110,6 +123,9 @@ Movement is still client-predicted with speed/bounds sanity checks; only combat,
 Run `npm test` (no install needed; uses tests/stubs). Suites:
 1. **server-rounds**: the real server/index.js against stub express/socket.io, fake clock, fake clients. Verifies: init carries round info; headshot kills; Double -> Triple on quick kills; slow kills never chain; Rampage@5, Unstoppable@8/11/14; round ends at 15 kills with a correct top-3 podium and 8 s intermission; no damage/shots during intermission; reset (2nd round): fresh 5:00 clock, every player respawned on 4 distinct spawns with pistol + full vitals, scores zeroed; crate opens by walking, then floor loot cleared (lootGone) and crate closed again on reset; round ends by time limit with correct winner; zero-kill round = draw; empty server holds the clock.
 2. **hud**: extracts the "Phase 4 HUD" block and streak handler from main.js and runs them in a `vm` with a fake DOM. Verifies timer text/low-time class, leader line, podium order/winner text/countdown, overlay hide on new round, streak banners (own/other, cap 3), scope overlay show/hide incl. intermission, compass geometry (N/E labels, 90 deg window, nearest-crate distance + height hint, a crate due East is centred when facing East, hi-dpi backing store).
+4. **combat-inventory**: loot / heal / inventory flow on the real server.
+5. **character** (Phase 6): `createCharacter` against stub three: crown absent until needed, 6 meshes / 1 group, no PointLight, no additive/transparent material, `setDead` hides + respawn restores, `setChampion(false)` hides, reuse instead of re-allocation, shared geometry/material, spin.
+Phase 6 additions to existing suites: **server-rounds** asserts champion null at start, set to the round-1 winner in roundEnd / scores / snapshot / late-join init / playerJoined, kept into round 2, transferred to the round-2 winner, cleared when the champion leaves, and null after a draw (the stub socket.io now stores the latest volatile snapshot in `io.lastSnapshot`); **hud** asserts the `#rchamp` badge (shown on a win, hidden on a draw), the podium badge only on 1st place, and `applyChampion` logic (extracted from main.js into a vm).
 3. **rig**: builds all 5 WeaponRigs against stub three, runs draw/fire/reload animation ticks and checks muzzle/eject/trim/mag and casing type (sniper = 'rifle').
 Also: `node --check` on every .js file in server/, shared/, public/js/, tests/.
 **NOT done (no browser/GPU in the build environment): a real browser playtest of Phase 4.** Unverified by eye: SMG/sniper model proportions and how they sit in the character's hands, scope overlay look, scoped camera feel, compass legibility, podium styling, banner animation. Do this first (section 8).
@@ -143,6 +159,10 @@ Phase 5 candidates:
 13. **(Phase 4)** During intermission players can still move and respawn; only shooting, looting and dropping are blocked. A player who is dead when the round ends is respawned by the reset.
 14. **(Phase 4)** `wstats()` in main.js is memoised per `id:rarity`; never mutate the returned object.
 15. **(Phase 4)** Pistol mag is 12: scripted tests need `reload` between kills.
+
+16. **(Phase 6)** tests/hud.test.mjs runs the `// ---------- Phase 4 HUD` .. `// ---------- Main loop` block of main.js in a vm with a hand-written set of globals. Anything new you reference from inside that block (variables, functions, DOM ids) must also exist in that test's context, or the suite throws a ReferenceError. `applyChampion` sits outside the block and is tested by slicing it out separately.
+17. **(Phase 6)** The champion is a socket id, not a persistent identity: reconnecting = new id = no crown. A player who is champion and is alone on the server keeps the crown (no snapshots are sent with < 2 players, but `roundEnd`/`scores`/`init` still carry it).
+18. **(Phase 6)** The crown rides the head group, so it also follows head pitch; `character.setDead()` hides it because the whole rig tips over on death.
 
 ## 10. Original spec (condensed)
 - Rarity: Common 1.0x; Rare #3b82f6 1.15x dmg +10 % rate -10 % recoil; Epic #a855f7 1.30x +15 % -20 % +25 % mag; Legendary #eab308 1.50x +20 % -30 % +40 % mag + gold trim/tracer tint.

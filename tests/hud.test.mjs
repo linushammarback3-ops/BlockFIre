@@ -58,6 +58,28 @@ ok($('roundend').style.display === 'none' && $('rnum').textContent === 'Round 3'
 run(`applyRound({ n: 3, phase: 'ended', intermissionEnds: srv + 1000, killLimit: 15, result: { n: 3, reason: 'time', draw: true, winnerId: null, podium: [{ id: 'a', name: 'A', kills: 0, deaths: 0 }] } })`);
 ok($('rwinner').textContent === 'No winner' && $('podium').children.length === 1, 'draw shows no winner');
 
+// Phase 6: champion badge on the round-end card + podium (winner only; hidden on a draw)
+run(`applyRound({ n: 4, phase: 'ended', intermissionEnds: srv + 5000, killLimit: 15, result: { n: 4, reason: 'kills', draw: false, winnerId: 'x', podium: [
+  { id: 'x', name: 'Zed', kills: 15, deaths: 3 }, { id: 'me', name: 'Me', kills: 9, deaths: 5 }, { id: 'y', name: 'Yo', kills: 4, deaths: 9 }] } })`);
+ok($('rchamp').style.display === 'inline-block' && $('rwinner').textContent === 'Zed wins', 'Phase 6: [CHAMPION] badge shown next to the winner on the round-end card');
+const pods = $('podium').children, p1 = pods.find((c) => c.className.startsWith('pod p1')), p2 = pods.find((c) => c.className.startsWith('pod p2'));
+ok(p1.children[0].textContent === 'ZedCHAMPION' && p2.children[0].textContent === 'Me', 'Phase 6: only the 1st-place podium name carries the badge: ' + p1.children[0].textContent + ' / ' + p2.children[0].textContent);
+run(`applyRound({ n: 5, phase: 'ended', intermissionEnds: srv + 1000, killLimit: 15, result: { n: 5, reason: 'time', draw: true, winnerId: null, podium: [{ id: 'a', name: 'A', kills: 0, deaths: 0 }] } })`);
+ok($('rchamp').style.display === 'none' && !$('podium').children[0].children[0].textContent.includes('CHAMPION'), 'Phase 6: draw shows no champion badge');
+
+// Phase 6: applyChampion (main.js networking section) puts the crown on exactly one character
+{
+  const m1 = src.indexOf('function applyChampion'), m2 = src.indexOf('function addRemote');
+  const log = [], mk = (n) => ({ setChampion: (v) => log.push(n + ':' + v) });
+  const c2 = { myChar: mk('me'), remotes: new Map([['x', { char: mk('x') }], ['y', { char: mk('y') }]]), console };
+  vm.createContext(c2);
+  vm.runInContext(`let myId = 'me', championId = null, myChar = globalThis.myChar, remotes = globalThis.remotes;\n${src.slice(m1, m2)}\nglobalThis.__ac = applyChampion; globalThis.__id = () => championId;`, Object.assign(c2, { globalThis: c2 }));
+  c2.__ac('x'); ok(log.join() === 'me:false,x:true,y:false' && c2.__id() === 'x', 'Phase 6: remote champion crowned, me + others not: ' + log.join());
+  log.length = 0; c2.__ac('me'); ok(log.join() === 'me:true,x:false,y:false', 'Phase 6: I can be the champion: ' + log.join());
+  log.length = 0; c2.__ac(null); ok(log.join() === 'me:false,x:false,y:false' && c2.__id() === null, 'Phase 6: null clears every crown');
+  log.length = 0; c2.__ac(undefined); ok(log.length === 0, 'Phase 6: absent field is ignored');
+}
+
 // streak banners
 globalThis.H = undefined;
 // handlers were registered during block eval: fetch via ctx.H

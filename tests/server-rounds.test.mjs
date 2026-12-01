@@ -13,6 +13,7 @@ await sleep(60);
 const init = ev(S.A, 'init')[0];
 ok(init.round.phase === 'live' && init.round.n === 1 && init.round.timeLimit === 300000 && init.round.killLimit === 15, 'init carries live round info');
 ok(init.round.endsAt - Date.now() > 295000 && init.round.endsAt - Date.now() <= 300000, 'round endsAt ~5 min ahead');
+ok(init.champion === null && init.round.champion === null && init.players.every((p) => p.champ === false), 'Phase 6: nobody is champion before the first round ends');
 
 const track = () => { for (const n of N) for (const l of S[n].log) if ((l[0] === 'respawn' || l[0] === 'correct') && l[1].epoch > epoch[n]) epoch[n] = l[1].epoch; };
 const st = (n, x, z) => { track(); S[n].send('state', { x, y: 0, z, vx: 0, vy: 0, vz: 0, yaw: 0, pitch: 0, crouch: false, grounded: true, e: epoch[n] }); };
@@ -58,6 +59,19 @@ ok(us.length >= 3 && us[0].streak === 8 && us[1].streak === 11 && us[2].streak =
 ok(!tiers.slice(2).includes('double') && !tiers.slice(2).includes('triple'), 'slow kills never produce double/triple');
 ok(ev(S.D, 'roundEnd').length === 1 && ev(S.B, 'roundEnd').length === 1, 'roundEnd broadcast to all players');
 
+// Phase 6: the round-1 winner (A) is champion; the status rides on roundEnd, scores, snapshot, a late join's init, and playerJoined
+ok(re.champion === 'idA' && re.result.winnerId === 'idA', 'Phase 6: roundEnd carries champion = round winner (idA)');
+ok(ev(S.B, 'roundEnd')[0].champion === 'idA', 'Phase 6: champion reaches the other clients in roundEnd');
+ok(ev(S.D, 'scores').at(-1).filter((r) => r.champ).map((r) => r.id).join() === 'idA', 'Phase 6: scoreboard flags only the winner as champ');
+ok(io.lastSnapshot && io.lastSnapshot.champion === 'idA', 'Phase 6: snapshot carries champion');
+{
+  S.E = io.connect('idE'); S.E.send('join', { name: 'E' }); await sleep(60);
+  const ei = ev(S.E, 'init')[0];
+  ok(ei.champion === 'idA' && ei.round.champion === 'idA' && ei.players.find((p) => p.id === 'idA').champ === true && ei.players.find((p) => p.id === 'idE').champ === false, 'Phase 6: late joiner init carries champion + per-player champ flags');
+  ok(ev(S.A, 'playerJoined').at(-1).id === 'idE' && ev(S.A, 'playerJoined').at(-1).champ === false, 'Phase 6: playerJoined carries champ flag (false for a newcomer)');
+  io.disconnect('idE'); await sleep(40);
+}
+
 // frozen during intermission: shooting a living target does nothing
 await adv(3300);                                     // last victim respawns (still intermission: 8 s window)
 await adv(2000);
@@ -69,6 +83,7 @@ const goneBefore = ev(S.A, 'lootGone').length, respBefore = N.map((n) => ev(S[n]
 await adv(2000);                                      // crosses 8 s
 const rstart = ev(S.A, 'roundStart').at(-1);
 ok(rstart && rstart.n === 2 && rstart.phase === 'live' && rstart.endsAt - Date.now() > 295000, 'roundStart #2 broadcast with a fresh 5 min clock');
+ok(rstart.champion === 'idA' && io.lastSnapshot.champion === 'idA', 'Phase 6: champion keeps the crown into the next round (roundStart + snapshot)');
 ok(N.every((n, i) => ev(S[n], 'respawn').length === respBefore[i] + 1), 'every player respawned by the reset');
 ok(ev(S.A, 'scores').at(-1).every((r) => r.kills === 0 && r.deaths === 0), 'scores reset to 0');
 const rsp = N.map((n) => ev(S[n], 'respawn').at(-1));
@@ -88,6 +103,11 @@ const cs0 = ev(S.A, 'crateState').length;
 await adv(5 * 60 * 1000);
 const re2 = ev(S.A, 'roundEnd').at(-1);
 ok(re2 && re2.n === 2 && re2.result.reason === 'time' && re2.result.winnerId === 'idB' && re2.result.podium[0].name === 'B', 'round 2 ended by time limit, B on top of the podium');
+ok(re2.champion === 'idB', 'Phase 6: champion transfers to the new winner (A loses the crown, B gets it)');
+ok(ev(S.A, 'scores').at(-1).filter((r) => r.champ).map((r) => r.id).join() === 'idB' && io.lastSnapshot.champion === 'idB', 'Phase 6: only B is flagged champ in scores + snapshot');
+// the champion leaves: the crown is cleared for everyone
+io.disconnect('idB'); await sleep(40);
+ok(ev(S.A, 'scores').at(-1).every((r) => !r.champ) && ev(S.A, 'playerLeft').at(-1) === 'idB', 'Phase 6: champion leaving clears the crown (scores) and playerLeft is broadcast');
 await adv(8500);
 ok(ev(S.A, 'roundStart').at(-1).n === 3, 'round 3 auto-started after intermission');
 ok(ev(S.A, 'lootGone').length > goneBefore, 'floor loot cleared on reset (lootGone broadcast)');
@@ -97,10 +117,11 @@ ok(ev(S.A, 'crateState').slice(cs0).some((c) => c.open === false), 'opened crate
 await adv(5 * 60 * 1000);
 const re3 = ev(S.A, 'roundEnd').at(-1);
 ok(re3 && re3.n === 3 && re3.result.draw === true && re3.result.winnerId === null, 'zero-kill round => draw / no winner');
+ok(re3.champion === null && ev(S.A, 'scores').at(-1).every((r) => !r.champ) && io.lastSnapshot.champion === null, 'Phase 6: draw => champion is null in roundEnd, scores and snapshot');
 await adv(8500);
 
 // empty server holds the clock; a late joiner gets a full round
-for (const n of N) io.disconnect('id' + n);
+for (const n of N) if (io.sockets.has('id' + n)) io.disconnect('id' + n);     // (B already left)
 await adv(20 * 60 * 1000);
 const L = io.connect('idL'); L.send('join', { name: 'L' }); await sleep(40);
 const li = ev(L, 'init')[0];
