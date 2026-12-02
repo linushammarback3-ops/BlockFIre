@@ -25,7 +25,7 @@ const me = { x: 0, y: 0, z: 0 };
 const loot = { crates: new Map() };
 let toastMsg = ''; const toast = (m) => { toastMsg = m; };
 const myIdRef = () => myId;
-const socket = { on(ev, fn) { (globalThis.H ||= {})[ev] = fn; } };
+const socket = { on(ev, fn) { (globalThis.H ||= {})[ev] = fn; }, emit(ev, d) { (globalThis.EM ||= []).push([ev, d]); } };
 ${block}
 ${streakBlock}
 `, ctx);
@@ -78,6 +78,29 @@ ok($('rchamp').style.display === 'none' && !$('podium').children[0].children[0].
   log.length = 0; c2.__ac('me'); ok(log.join() === 'me:true,x:false,y:false', 'Phase 6: I can be the champion: ' + log.join());
   log.length = 0; c2.__ac(null); ok(log.join() === 'me:false,x:false,y:false' && c2.__id() === null, 'Phase 6: null clears every crown');
   log.length = 0; c2.__ac(undefined); ok(log.length === 0, 'Phase 6: absent field is ignored');
+}
+
+// Phase 7: map name in the round HUD + next-map vote on the podium
+{
+  const MAPS2 = [{ id: 'compound', name: 'Compound' }, { id: 'symmetry', name: 'Twin Bridges' }];
+  run(`applyRound({ n: 6, phase: 'live', mapId: 'symmetry', mapName: 'Twin Bridges', maps: ${JSON.stringify(MAPS2)}, endsAt: srv + 300000, intermissionEnds: 0, result: null })`);
+  ok($('rmap').textContent === 'Twin Bridges' && $('rnum').textContent === 'Round 6' && $('mapvote').style.display === 'none', 'Phase 7: HUD shows the current map name; no vote UI while the round is live');
+  run(`applyRound({ n: 6, phase: 'ended', mapId: 'symmetry', mapName: 'Twin Bridges', maps: ${JSON.stringify(MAPS2)}, mapVotes: { compound: 0, symmetry: 0 }, nextMapId: 'compound', nextMapName: 'Compound', intermissionEnds: srv + 8000, killLimit: 15, result: { n: 6, reason: 'kills', draw: false, winnerId: 'me', podium: [{ id: 'me', name: 'Me', kills: 15, deaths: 3 }] } })`);
+  const box = $('mapvote'), btns = () => box.children[1].children;
+  ok(box.style.display === 'block' && btns().length === 2 && btns()[0].textContent === '1 Compound 0' && btns()[1].textContent === '2 Twin Bridges 0', 'Phase 7: podium shows one vote button per map with its number + count: ' + btns().map((b) => b.textContent).join(' | '));
+  ok(btns()[0].className.includes('next') && !btns()[1].className.includes('next') && box.children[2].textContent === 'Next map: Compound', 'Phase 7: the projected next map is highlighted + named');
+  globalThis.EM = []; btns()[1].onclick();
+  ok(JSON.stringify(ctx.EM) === JSON.stringify([['voteMap', { id: 'symmetry' }]]) && btns()[1].className.includes('sel') && !btns()[0].className.includes('sel'), 'Phase 7: clicking a button sends voteMap and marks it selected');
+  ctx.H.mapVotes({ votes: { compound: 2, symmetry: 1 }, next: 'compound', nextName: 'Compound' });
+  ok(btns()[0].textContent === '1 Compound 2' && btns()[1].textContent === '2 Twin Bridges 1' && btns()[1].className.includes('sel'), 'Phase 7: mapVotes event refreshes the counts and keeps my selection');
+  ctx.H.myMapVote('compound'); ok(btns()[0].className.includes('sel') && !btns()[1].className.includes('sel'), 'Phase 7: server echo (myMapVote) is authoritative');
+  globalThis.EM = []; ctx.EM = [];
+  ok(run('mapVoteKey(0)') === true && run('mapVoteKey(1)') === true && ctx.EM.length === 2 && ctx.EM[1][1].id === 'symmetry', 'Phase 7: keys 1/2 vote while the podium is up');
+  ok(run('mapVoteKey(2)') === false, 'Phase 7: a slot key with no matching map still switches weapons (returns false)');
+  run("round.phase = 'live'"); ctx.EM = [];
+  ok(run('mapVoteKey(0)') === false && run("voteMap('symmetry')") === undefined && ctx.EM.length === 0, 'Phase 7: no voting while a round is live (key falls through to the hotbar)');
+  run(`applyRound({ n: 7, phase: 'live', endsAt: srv + 300000, intermissionEnds: 0, result: null })`);
+  ok($('mapvote').style.display === 'none', 'Phase 7: vote UI hidden again when the next round starts');
 }
 
 // streak banners

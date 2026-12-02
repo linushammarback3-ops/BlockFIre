@@ -1,7 +1,7 @@
 // Source-engine-style movement: ground friction, air strafing, SKILL-BASED manual bhop, uncapped speed.
 // Pure functions, no dependencies, so the same code can run on the client (prediction)
 // and later on the server (authoritative validation).
-import { MAP } from './map.js';
+import { getMap } from './map.js';
 
 export const C = {
   TICK: 1 / 60,
@@ -51,19 +51,21 @@ function overlapsXZ(b, x, z) {
   return Math.abs(x - b.x) < b.w / 2 + C.RADIUS && Math.abs(z - b.z) < b.d / 2 + C.RADIUS;
 }
 
-// Highest walkable surface at (x,z) that is not above maxY.
-export function surfaceHeight(x, z, maxY) {
+// Highest walkable surface at (x,z) that is not above maxY. mapId is optional (default = the active map, see shared/map.js).
+export function surfaceHeight(x, z, maxY, mapId) {
+  const M = getMap(mapId);
   let g = 0;
-  for (const b of MAP.boxes) if (b.y1 <= maxY && b.y1 > g && overlapsXZ(b, x, z)) g = b.y1;
-  for (const r of MAP.ramps) { const h = rampHeight(r, x, z); if (h >= 0 && h <= maxY && h > g) g = h; }
+  for (const b of M.boxes) if (b.y1 <= maxY && b.y1 > g && overlapsXZ(b, x, z)) g = b.y1;
+  for (const r of M.ramps) { const h = rampHeight(r, x, z); if (h >= 0 && h <= maxY && h > g) g = h; }
   return g;
 }
 
-// Would a player with feet at y and given height be inside a wall at (x,z)?
-function blocked(x, z, y, height) {
+// Would a player with feet at y and given height be inside a wall at (x,z)? (exported for map validation tests)
+export function blocked(x, z, y, height, mapId) {
+  const M = getMap(mapId);
   const top = y + C.STEP;
-  for (const b of MAP.boxes) if (b.y1 > top && b.y0 < y + height && overlapsXZ(b, x, z)) return true;
-  for (const r of MAP.ramps) if (rampHeight(r, x, z) > top) return true;
+  for (const b of M.boxes) if (b.y1 > top && b.y0 < y + height && overlapsXZ(b, x, z)) return true;
+  for (const r of M.ramps) if (rampHeight(r, x, z) > top) return true;
   return false;
 }
 
@@ -76,7 +78,8 @@ function accelerate(p, wx, wz, wishSpeed, accel, cap, dt) {
   p.vz += wz * a;
 }
 
-export function stepPlayer(p, inp, dt = C.TICK) {
+export function stepPlayer(p, inp, dt = C.TICK, mapId) {
+  const M = getMap(mapId);
   const curSp = Math.hypot(p.vx, p.vz);
   if (inp.crouch && !p.crouch && p.grounded && !p.sliding) {
     if (curSp > C.RUN_SPEED * 1.05) {
@@ -87,7 +90,7 @@ export function stepPlayer(p, inp, dt = C.TICK) {
   }
   if (p.sliding && (!inp.crouch || !p.grounded || Math.hypot(p.vx, p.vz) < C.SLIDE_MIN_SPEED)) p.sliding = false;
   if (inp.crouch) p.crouch = true;
-  else if (p.crouch && !blocked(p.x, p.z, p.y, C.STAND_H)) p.crouch = false;
+  else if (p.crouch && !blocked(p.x, p.z, p.y, C.STAND_H, mapId)) p.crouch = false;
   const h = p.crouch ? C.CROUCH_H : C.STAND_H;
 
   // Wish direction (yaw 0 faces -Z)
@@ -143,23 +146,23 @@ export function stepPlayer(p, inp, dt = C.TICK) {
 
   // Horizontal move, per axis so we slide along walls
   const nx = p.x + p.vx * dt;
-  if (blocked(nx, p.z, p.y, h)) p.vx = 0; else p.x = nx;
+  if (blocked(nx, p.z, p.y, h, mapId)) p.vx = 0; else p.x = nx;
   const nz = p.z + p.vz * dt;
-  if (blocked(p.x, nz, p.y, h)) p.vz = 0; else p.z = nz;
+  if (blocked(p.x, nz, p.y, h, mapId)) p.vz = 0; else p.z = nz;
 
   // Jump pads
-  if (p.y < 0.4) for (const pad of MAP.pads) {
+  if (p.y < 0.4) for (const pad of M.pads) {
     if (Math.hypot(p.x - pad.x, p.z - pad.z) < pad.r) { p.vy = pad.vy; p.grounded = false; }
   }
 
   // Vertical move
   let ny = p.y + p.vy * dt;
   if (p.vy > 0) {
-    for (const b of MAP.boxes) {
+    for (const b of M.boxes) {
       if (overlapsXZ(b, p.x, p.z) && b.y0 >= p.y + h - 0.05 && b.y0 < ny + h) { ny = b.y0 - h; p.vy = 0; }
     }
   }
-  const g = surfaceHeight(p.x, p.z, p.y + C.STEP);
+  const g = surfaceHeight(p.x, p.z, p.y + C.STEP, mapId);
   if (p.vy <= 0 && ny <= g + (p.grounded ? 0.35 : 0)) {
     p.y = g; p.vy = 0; p.grounded = true;
   } else {

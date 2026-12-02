@@ -4,6 +4,7 @@ import { C, createPlayerState, stepPlayer } from '/shared/movement.js';
 import { traceShot, resolveOrigin } from '/shared/combat.js';
 import { getStats, reloadTime, spreadDeg, spreadDir, recoilKick, RARITY, ADS, CONSUMABLES, tracerColor, MATCH } from '/shared/weapons.js';
 import { buildWorld } from './world.js';
+import { setActiveMap, DEFAULT_MAP_ID } from '/shared/map.js';
 import { createCharacter } from './character.js';
 import { WeaponRig, FX } from './weapons.js';
 import { SFX } from './audio.js';
@@ -24,7 +25,8 @@ document.body.prepend(renderer.domElement);
 
 const scene = new THREE.Scene();
 const camera = new THREE.PerspectiveCamera(75, innerWidth / innerHeight, 0.1, 700);
-const { colliders, update: updateWorld } = buildWorld(scene);
+const world = buildWorld(scene);                        // Phase 7: starts on the default map; applyMap() swaps arenas between rounds
+const { colliders, update: updateWorld } = world;      // `colliders` is refilled in place by world.setMap, so this reference stays valid
 // Soft environment reflections so the metallic weapon meshes read as metal (Lambert world/characters are unaffected).
 const pmrem = new THREE.PMREMGenerator(renderer);
 scene.environment = pmrem.fromScene(new RoomEnvironment(), 0.04).texture;
@@ -83,9 +85,9 @@ const input = createInput(settings, {
     else if (a === 'aim') adsHeld = settings.aimToggle ? !adsHeld : true;
     else if (a === 'reload') startReload();
     else if (a === 'unstuck') socket.emit('unstuck');
-    else if (a === 'slot1') switchTo(0);
-    else if (a === 'slot2') switchTo(1);
-    else if (a === 'slot3') switchTo(2);
+    else if (a === 'slot1') { if (!mapVoteKey(0)) switchTo(0); }      // Phase 7: during the podium 1/2/.. vote for the next map
+    else if (a === 'slot2') { if (!mapVoteKey(1)) switchTo(1); }
+    else if (a === 'slot3') { if (!mapVoteKey(2)) switchTo(2); }
     else if (a === 'heal') socket.emit('useHeal');
     else if (a === 'interact') interact();
     else if (a === 'drop') socket.emit('dropWeapon');
@@ -97,8 +99,33 @@ const input = createInput(settings, {
   },
 });
 
+const cmdBox = $('cmdbox'), cmdInput = $('cmdinput');
+
+cmdInput.addEventListener('keydown', (e) => {
+  e.stopPropagation();
+  if (e.code === 'Enter') {
+    const val = cmdInput.value.trim().toLowerCase();
+    if (val) socket.emit('adminCmd', { cmd: val });
+    cmdInput.value = '';
+    cmdBox.style.display = 'none';
+    if (!TEST_MODE && roundLive()) renderer.domElement.requestPointerLock();
+  } else if (e.code === 'Escape') {
+    cmdInput.value = '';
+    cmdBox.style.display = 'none';
+    if (!TEST_MODE && roundLive()) renderer.domElement.requestPointerLock();
+  }
+});
+
 addEventListener('keydown', (e) => {
   if (e.target.tagName === 'INPUT' || ui.isOpen()) return;
+  if (e.code === 'KeyP' && joined && roundLive()) {
+    e.preventDefault();
+    cmdBox.style.display = 'block';
+    cmdInput.value = '';
+    cmdInput.focus();
+    if (document.pointerLockElement) document.exitPointerLock();
+    return;
+  }
   if (e.code === 'Escape' && joined) { ui.setPaused(!ui.isPaused()); return; }
   input.keydown(e);
 });
@@ -124,9 +151,10 @@ addEventListener('mousedown', (e) => {
 addEventListener('mouseup', (e) => input.mouseup(e));
 addEventListener('contextmenu', (e) => e.preventDefault());
 document.addEventListener('pointerlockchange', () => {
-  if (!locked()) { input.clear(); mouseHeld = false; adsHeld = false; if (joined && !dead && !ui.isOpen()) ui.setPaused(true); }
+  const typing = cmdBox.style.display === 'block';
+  if (!locked()) { input.clear(); mouseHeld = false; adsHeld = false; if (joined && !dead && !ui.isOpen() && !typing) ui.setPaused(true); }
   else ui.setPaused(false);
-  msg.textContent = joined && !locked() && !ui.menuOpen() ? 'Click to resume' : '';
+  msg.textContent = joined && !locked() && !ui.menuOpen() && !typing ? 'Click to resume' : '';
 });
 
 function readInput() {
@@ -155,6 +183,14 @@ function timeSync() {
 setInterval(() => { if (joined) timeSync(); }, 2000);
 
 // Phase 6: put the crown on the champion (me and/or a remote) and take it off everyone else. `undefined` = field absent, ignore.
+// Phase 7: switch the arena. Shared prediction/raycasts follow setActiveMap; world.setMap disposes the old meshes and builds the new ones;
+// the old crates + floor items belong to the old arena. Returns true when the map actually changed.
+let mapId = DEFAULT_MAP_ID;
+function applyMap(id) {
+  if (!id || id === mapId) return false;
+  mapId = id; setActiveMap(id); world.setMap(id); loot.reset();
+  return true;
+}
 function applyChampion(id) {
   if (id === undefined) return;
   championId = id ?? null;
@@ -187,7 +223,7 @@ function applyLoadout(weapons, s) {
   buildHotbar(); updateHud();
 }
 
-socket.on('init', ({ id, spawn, players, weapons, slot: s, hp: h, shield: sh, heal, serverTime, crates, loot: lootList, round: rinfo, champion }) => {
+socket.on('init', ({ id, spawn, players, weapons, slot: s, hp: h, shield: sh, heal, serverTime, crates, loot: lootList, round: rinfo, champion, mapId: mapId0 }) => {
   myId = id;
   healSlot = heal || null;
   const mine = players.find((p) => p.id === id);
@@ -195,6 +231,7 @@ socket.on('init', ({ id, spawn, players, weapons, slot: s, hp: h, shield: sh, he
   scene.add(myChar.group);
   Object.assign(me, createPlayerState(spawn.x, spawn.y, spawn.z));
   prev = { x: me.x, y: me.y, z: me.z };
+  applyMap(mapId0 ?? rinfo?.mapId);                                  // Phase 7: build the server's current arena before anything is placed in it
   players.forEach(addRemote);
   applyChampion(champion ?? rinfo?.champion ?? null);
   hp = h; shield = sh;
@@ -372,9 +409,12 @@ socket.on('respawn', ({ x, y, z, epoch: e, hp: h, shield: s, weapons, slot: sl, 
 // --- Phase 4: rounds + streak banners ---
 socket.on('roundEnd', (info) => { applyRound(info); applyChampion(info.champion); SFX.roundEnd(); });
 socket.on('roundStart', (info) => {
+  const switched = applyMap(info.mapId);                             // Phase 7: new arena? (sent before the respawn teleport)
+  if (switched && info.crates) info.crates.forEach((c) => loot.addCrate(c));
+  myMapVote = null;
   applyRound(info); applyChampion(info.champion);
   $('streak').textContent = '';
-  toast(`Round ${info.n} — go!`); SFX.roundStart();
+  toast(`Round ${info.n} — go!${switched ? ' · ' + (info.mapName || '') : ''}`); SFX.roundStart();
 });
 socket.on('streak', ({ id, name, tier, label, streak }) => {
   const box = $('streak'), mine = id === myId, d = document.createElement('div');
@@ -671,9 +711,10 @@ let lastSec = -1;
 function applyRound(info) {
   round = { ...round, ...info };
   $('rnum').textContent = `Round ${round.n}`;
+  $('rmap').textContent = round.mapName || '';
   lastSec = -1;
   updateLeader();
-  if (round.phase === 'ended' && round.result) showRoundEnd(round); else $('roundend').style.display = 'none';
+  if (round.phase === 'ended' && round.result) showRoundEnd(round); else { $('roundend').style.display = 'none'; renderMapVote(round); }
 }
 function updateLeader() {
   const rows = [...scores].sort((a, b) => b.kills - a.kills || a.deaths - b.deaths), top = rows[0], el = $('rlead');
@@ -709,8 +750,46 @@ function showRoundEnd(info) {
     const b = document.createElement('div'); b.className = 'bar'; b.textContent = i + 1;
     d.append(n, k, b); pod.appendChild(d);
   }
+  renderMapVote(info);
   $('roundend').style.display = 'grid';
 }
+
+// Phase 7: map vote on the podium. info = round state: { maps:[{id,name}], mapId, mapVotes:{id:n}, nextMapId, nextMapName }.
+let myMapVote = null;
+function renderMapVote(info) {
+  const box = $('mapvote'); box.textContent = '';
+  const maps = info.maps || [];
+  if (info.phase !== 'ended' || !maps.length) { box.style.display = 'none'; return; }
+  const votes = info.mapVotes || {};
+  const label = document.createElement('div'); label.className = 'mvl'; label.textContent = 'Vote for the next map (press 1-' + maps.length + ' or click)';
+  const row = document.createElement('div'); row.className = 'mvrow';
+  maps.forEach((m, i) => {
+    const b = document.createElement('button'); b.type = 'button';
+    b.className = 'mvb' + (m.id === myMapVote ? ' sel' : '') + (m.id === info.nextMapId ? ' next' : '');
+    const k = document.createElement('span'); k.className = 'mvk'; k.textContent = String(i + 1);
+    const n = document.createElement('span'); n.className = 'mvn'; n.textContent = String(votes[m.id] || 0);
+    b.append(k, ' ' + m.name + ' ', n);
+    b.onclick = () => voteMap(m.id);
+    row.appendChild(b);
+  });
+  const nx = document.createElement('div'); nx.className = 'mvnext'; nx.textContent = info.nextMapName ? `Next map: ${info.nextMapName}` : '';
+  box.append(label, row, nx);
+  box.style.display = 'block';
+}
+function voteMap(id) {
+  if (round.phase !== 'ended') return;
+  myMapVote = id; socket.emit('voteMap', { id }); renderMapVote(round);     // optimistic; the server echoes myMapVote
+}
+function mapVoteKey(i) {                                         // true = the key press was used as a vote
+  const m = (round.maps || [])[i];
+  if (round.phase !== 'ended' || !m) return false;
+  voteMap(m.id); return true;
+}
+socket.on('mapVotes', ({ votes, next, nextName }) => {
+  round = { ...round, mapVotes: votes, nextMapId: next, nextMapName: nextName };
+  if (round.phase === 'ended') renderMapVote(round);
+});
+socket.on('myMapVote', (id) => { myMapVote = id; if (round.phase === 'ended') renderMapVote(round); });
 function updateScopeOverlay() {
   const show = scopeK > 0.82 && !dead && roundLive();
   const el = $('scope');

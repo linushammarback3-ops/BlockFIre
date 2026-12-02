@@ -1,6 +1,6 @@
 // Shared hitscan math: ray vs map solids (boxes + ramp wedges + ground) and ray vs player hitboxes.
 // Pure functions on plain arrays [x,y,z]; used by the server (authoritative) and the client (tracer prediction).
-import { MAP } from './map.js';
+import { getMap, getActiveMapId, isMapId } from './map.js';
 
 export const HIT = { H_STAND: 1.85, H_CROUCH: 1.5, HALF: 0.42, HEAD_HALF: 0.3, HEAD_H: 0.42 };
 export const playerHeight = (crouch) => (crouch ? HIT.H_CROUCH : HIT.H_STAND);
@@ -21,7 +21,15 @@ function rampPlanes(r) {
   else p.push([0, 1, sz, sz * z1]);                     // rises -z
   return p;
 }
-const SOLIDS = [...MAP.boxes.map(boxPlanes), ...MAP.ramps.map(rampPlanes)];
+// Solid plane sets are built lazily per map and cached, so switching maps (round rotation) never recomputes a map twice and the
+// old map's data is never read by mistake: every ray function takes an optional mapId (default = active map, shared/map.js).
+const SOLID_CACHE = new Map();
+export function getSolids(mapId) {
+  const id = isMapId(mapId) ? mapId : getActiveMapId();
+  let s = SOLID_CACHE.get(id);
+  if (!s) { const M = getMap(id); s = [...M.boxes.map(boxPlanes), ...M.ramps.map(rampPlanes)]; SOLID_CACHE.set(id, s); }
+  return s;
+}
 
 function clip(planes, o, d, maxT) {
   let t0 = 0, t1 = maxT, hit = null;
@@ -39,9 +47,9 @@ function clip(planes, o, d, maxT) {
 }
 
 // First map hit along the ray, or null. Returns { t, n }.
-export function rayWorld(o, d, maxT) {
+export function rayWorld(o, d, maxT, mapId) {
   let best = null;
-  for (const s of SOLIDS) { const h = clip(s, o, d, maxT); if (h && (!best || h.t < best.t)) best = h; }
+  for (const s of getSolids(mapId)) { const h = clip(s, o, d, maxT); if (h && (!best || h.t < best.t)) best = h; }
   if (d[1] < -1e-6 && o[1] > 0) {
     const t = -o[1] / d[1];
     if (t <= maxT && (!best || t < best.t)) best = { t, n: [0, 1, 0] };
@@ -71,8 +79,8 @@ export function rayPlayer(o, d, target) {
 }
 
 // Full trace. targets: [{id,x,y,z,crouch}]. -> { kind:'miss'|'world'|'player', t, n?, id?, head? }
-export function traceShot(o, d, range, targets) {
-  const w = rayWorld(o, d, range);
+export function traceShot(o, d, range, targets, mapId) {
+  const w = rayWorld(o, d, range, mapId);
   let best = w ? { kind: 'world', t: w.t, n: w.n } : { kind: 'miss', t: range };
   for (const tg of targets) {
     const h = rayPlayer(o, d, tg);
@@ -85,12 +93,12 @@ export function traceShot(o, d, range, targets) {
 // A long gun's muzzle can sit ~2.3 m ahead of the eye. Origins farther than MAX_ORIGIN_DIST, or behind a wall
 // (relative to the eye), fall back to the eye itself.
 export const MAX_ORIGIN_DIST = 3.2;
-export function resolveOrigin(o, eye) {
+export function resolveOrigin(o, eye, mapId) {
   const od = Math.hypot(o[0] - eye[0], o[1] - eye[1], o[2] - eye[2]);
   if (od > MAX_ORIGIN_DIST) return eye;
   if (od > 0.05) {
     const dir = [(o[0] - eye[0]) / od, (o[1] - eye[1]) / od, (o[2] - eye[2]) / od];
-    const w = rayWorld(eye, dir, od);
+    const w = rayWorld(eye, dir, od, mapId);
     if (w && w.t < od - 0.05) return eye;
   }
   return o;

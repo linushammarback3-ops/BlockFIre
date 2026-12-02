@@ -93,6 +93,8 @@
   #top { position: absolute; top: 8px; left: 50%; transform: translateX(-50%); width: min(44vw, 440px); display: flex; flex-direction: column; align-items: center; gap: 5px; }
   #roundhud { min-width: 200px; padding: 4px 16px 6px; background: var(--panel); border-radius: 4px; text-align: center; text-shadow: 0 1px 2px #000; }
   #rnum { font-size: 11px; opacity: .6; letter-spacing: .4px; }
+  #rmap { font-size: 10px; opacity: .5; letter-spacing: .6px; text-transform: uppercase; line-height: 1.1; }
+  #rmap:empty { display: none; }
   #rtime { font-size: 26px; font-weight: 800; line-height: 1.05; font-variant-numeric: tabular-nums; }
   #rtime.low { color: #ff5a4d; animation: lowpulse 1s ease-in-out infinite; }
   @keyframes lowpulse { 50% { opacity: .55; } }
@@ -137,6 +139,17 @@
   .champ, #rchamp { display: inline-block; padding: 1px 6px; border-radius: 3px; background: #ffc933; color: #2a1d00; font-size: 10px; font-weight: 800; letter-spacing: 1px; line-height: 1.5; vertical-align: middle; text-shadow: none; }
   td .champ { margin-left: 8px; } .pod .pn .champ { display: block; margin: 3px auto 0; width: max-content; }
   #rchamp { display: none; margin: 0 0 4px; }
+  /* Phase 7: next-map vote on the podium */
+  #mapvote { display: none; margin-top: 14px; }
+  #mapvote .mvl { font-size: 11px; opacity: .7; letter-spacing: .5px; text-transform: uppercase; margin-bottom: 6px; }
+  #mapvote .mvrow { display: flex; gap: 8px; justify-content: center; flex-wrap: wrap; }
+  #mapvote .mvb { pointer-events: auto; font: inherit; font-size: 14px; font-weight: 700; color: #f3efe6; background: rgba(255,255,255,.08); border: 1px solid rgba(255,255,255,.22); border-radius: 4px; padding: 6px 12px; cursor: pointer; }
+  #mapvote .mvb:hover { background: rgba(255,255,255,.16); }
+  #mapvote .mvb.sel { border-color: var(--accent); color: var(--accent); }
+  #mapvote .mvb.next { background: rgba(255,201,51,.16); }
+  #mapvote .mvk { display: inline-block; min-width: 18px; padding: 0 4px; margin-right: 2px; border-radius: 3px; background: rgba(0,0,0,.45); font-size: 12px; }
+  #mapvote .mvn { display: inline-block; min-width: 18px; margin-left: 4px; padding: 0 5px; border-radius: 9px; background: rgba(0,0,0,.45); font-size: 12px; }
+  #mapvote .mvnext { margin-top: 6px; font-size: 12px; opacity: .8; }
   #rnext { margin-top: 14px; font-size: 14px; opacity: .85; } #rcount { color: var(--accent); font-weight: 800; }
 
   #death { position: absolute; inset: 0; display: none; text-align: center; background: radial-gradient(ellipse at center, rgba(0,0,0,0) 30%, rgba(80,0,0,.55)); }
@@ -193,7 +206,7 @@
   <div id="reload">Reloading<div><i id="reloadfill"></i></div></div>
   <div id="scope"><div class="ring"></div><i class="th"></i><i class="tv"></i><i class="hl"></i><i class="vl"></i><i class="post pl"></i><i class="post pr"></i><i class="post pt"></i><i class="post pb"></i><i class="dot"></i></div>
   <div id="top">
-    <div id="roundhud"><div id="rnum">Round 1</div><div id="rtime">5:00</div><div id="rlead">No kills yet</div></div>
+    <div id="roundhud"><div id="rnum">Round 1</div><div id="rmap"></div><div id="rtime">5:00</div><div id="rlead">No kills yet</div></div>
     <canvas id="compass"></canvas>
   </div>
   <div id="streak"></div>
@@ -213,7 +226,10 @@
   <div id="stats">Speed <b id="speed">0.0</b> m/s &nbsp;·&nbsp; Sprint <span id="sprint">100%</span> &nbsp;·&nbsp; Players <span id="count">1</span><div id="hops"></div></div>
   <div id="score"><h2>Scoreboard</h2><table><thead><tr><th>Player</th><th>Kills</th><th>Deaths</th><th>Ping</th></tr></thead><tbody id="scorebody"></tbody></table></div>
   <div id="death"><h2>ELIMINATED</h2><p id="dby"></p><p>Respawning in <span id="dtimer">3.0</span></p></div>
-  <div id="roundend"><div class="rcard"><div id="rtitle"></div><div id="rwinner"></div><span id="rchamp">CHAMPION</span><div id="rreason"></div><div id="podium"></div><div id="rnext">Next round in <span id="rcount">8</span>s</div></div></div>
+  <div id="roundend"><div class="rcard"><div id="rtitle"></div><div id="rwinner"></div><span id="rchamp">CHAMPION</span><div id="rreason"></div><div id="podium"></div><div id="mapvote"></div><div id="rnext">Next round in <span id="rcount">8</span>s</div></div></div>
+</div>
+<div id="cmdbox" style="display:none;position:fixed;left:50%;top:42%;transform:translate(-50%,-50%);background:var(--panel);padding:12px 16px;border-radius:6px;border-top:3px solid var(--accent);z-index:25;">
+  <input id="cmdinput" type="text" maxlength="24" placeholder="Enter command..." style="padding:8px 10px;border:0;border-radius:3px;font:inherit;width:200px;">
 </div>
 
 <div id="pause" class="modal">

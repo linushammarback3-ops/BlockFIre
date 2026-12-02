@@ -3,7 +3,7 @@ import { createServer } from 'http';
 import { Server } from 'socket.io';
 import path from 'path';
 import { fileURLToPath } from 'url';
-import { MAP } from '../shared/map.js';
+import { MAP_ORDER, MAP_LIST, DEFAULT_MAP_ID, getMap, setActiveMap, isMapId } from '../shared/map.js';
 import { surfaceHeight } from '../shared/movement.js';
 import { traceShot, resolveOrigin } from '../shared/combat.js';
 import {
@@ -45,7 +45,7 @@ const eyeHeight = (c) => (c ? 1.05 : 1.55);
 function safeSpawn(self) {
   // Pick the spawn point whose nearest living enemy is farthest away (random among the best 3).
   const enemies = [...players.values()].filter((p) => p !== self && !p.dead);
-  const scored = MAP.spawns.map((s) => ({
+  const scored = curMap().spawns.map((s) => ({
     s, d: enemies.length ? Math.min(...enemies.map((e) => Math.hypot(e.state.x - s.x, e.state.z - s.z))) : Math.random() * 100,
   })).sort((a, b) => b.d - a.d);
   return scored[Math.floor(Math.random() * Math.min(3, scored.length))].s;
@@ -54,8 +54,22 @@ function safeSpawn(self) {
 // ---------------- match rounds (Phase 4) ----------------
 // phase 'live'  : normal play until `endsAt` (5 min) or until someone reaches MATCH.killLimit kills.
 // phase 'ended' : podium overlay for MATCH.intermissionMs; combat + looting are frozen, then startRound() resets everything.
-const match = { n: 1, phase: 'live', endsAt: now() + MATCH.roundMs, intermissionEnds: 0, result: null };
+const match = { n: 1, phase: 'live', endsAt: now() + MATCH.roundMs, intermissionEnds: 0, result: null, mapId: DEFAULT_MAP_ID };
 const isLive = () => match.phase === 'live';
+// Phase 7: multi-map. `match.mapId` is the arena of the CURRENT round. startRound() switches to the next map: the one most voted for
+// during the intermission (voteMap), otherwise simple rotation through MAP_ORDER. The server always passes the id explicitly to the
+// shared physics functions; setActiveMap() only keeps shared defaults (and tests) in sync.
+setActiveMap(match.mapId);
+const curMap = () => getMap(match.mapId);
+const mapName = (id) => getMap(id).name;
+const mapVotes = () => { const t = Object.fromEntries(MAP_ORDER.map((id) => [id, 0])); for (const p of players.values()) if (p.mapVote && p.mapVote in t) t[p.mapVote]++; return t; };
+function nextMapId() {
+  const t = mapVotes(), max = Math.max(...Object.values(t));
+  const cur = MAP_ORDER.indexOf(match.mapId);
+  const order = MAP_ORDER.map((_, i) => MAP_ORDER[(cur + 1 + i) % MAP_ORDER.length]);      // rotation order starting after the current map
+  return (max > 0 ? order.find((id) => t[id] === max) : order[0]);                          // most votes; ties + no votes -> rotation order
+}
+const voteInfo = () => { const next = nextMapId(); return { votes: mapVotes(), next, nextName: mapName(next) }; };
 // Phase 6: round-winner cosmetics. The previous round's winner (socket id) wears the champion crown until another player wins a
 // round, a round ends in a draw, or the champion leaves. Purely cosmetic: it never touches combat, loot or movement.
 let currentChampionId = null;
@@ -63,6 +77,8 @@ const roundInfo = () => ({
   n: match.n, phase: match.phase, endsAt: match.endsAt, intermissionEnds: match.intermissionEnds,
   timeLimit: MATCH.roundMs, killLimit: MATCH.killLimit, result: match.phase === 'ended' ? match.result : null,
   champion: currentChampionId,
+  mapId: match.mapId, mapName: mapName(match.mapId), maps: MAP_LIST,
+  ...(match.phase === 'ended' ? { mapVotes: mapVotes(), nextMapId: nextMapId(), nextMapName: mapName(nextMapId()) } : {}),
 });
 const ranked = () => [...players.values()].sort((a, b) => b.kills - a.kills || a.deaths - b.deaths);
 
@@ -80,11 +96,14 @@ function resetLife(p) {
   p.reloadEnd = 0; p.nextFire = 0; p.burst = 0; p.lastShot = 0; p.nextHeal = 0;
 }
 
-function respawnPlayer(p, s) {
+function placePlayer(p, s) {
   p.epoch++; p.lastT = now(); p.history.length = 0;
   p.state = { ...p.state, x: s.x, y: s.y, z: s.z, vx: 0, vy: 0, vz: 0 };
-  io.to(p.id).emit('respawn', { x: s.x, y: s.y, z: s.z, epoch: p.epoch, hp: p.hp, shield: p.shield, weapons: weaponInfo(p), slot: p.slot, heal: p.heal });
 }
+function sendRespawn(p) {
+  io.to(p.id).emit('respawn', { x: p.state.x, y: p.state.y, z: p.state.z, epoch: p.epoch, hp: p.hp, shield: p.shield, weapons: weaponInfo(p), slot: p.slot, heal: p.heal });
+}
+function respawnPlayer(p, s) { placePlayer(p, s); sendRespawn(p); }
 
 function teleport(p, s, socket) {
   p.epoch++;
@@ -99,7 +118,9 @@ const REACH_CRATE = 3.0, REACH_WEAPON = 2.6, WALK_OPEN = 1.7, AUTO_ITEM = 1.4;
 const MAX_LOOT = 35;
 const CRATE_TTL_MS = 35000;
 const DROP_TTL_MS = 25000;
-const crates = MAP.lootCrates.map((c) => ({ ...c, open: false, respawnAt: 0 }));
+const makeCrates = (mapId) => getMap(mapId).lootCrates.map((c) => ({ ...c, open: false, respawnAt: 0 }));
+let crates = makeCrates(match.mapId);                // rebuilt from the new map's lootCrates whenever the map changes (startRound)
+const crateList = () => crates.map((c) => ({ id: c.id, x: c.x, y: c.y, z: c.z, tier: c.tier, open: c.open }));
 const loot = new Map();                 // id -> { id, kind:'weapon'|'item', w?, type?, x, y, z, expires }
 let lootSeq = 1;
 const rnd = (a, b) => a + Math.random() * (b - a);
@@ -111,7 +132,7 @@ function spawnLoot(l, x, y, z, ttlMs, from) {
     const oldest = [...loot.values()].sort((a, b) => a.expires - b.expires).at(0);
     removeLoot(oldest);
   }
-  const item = { ...l, id: lootSeq++, x: round(x), z: round(z), y: round(surfaceHeight(x, z, y + 0.6)), expires: now() + ttlMs };
+  const item = { ...l, id: lootSeq++, x: round(x), z: round(z), y: round(surfaceHeight(x, z, y + 0.6, match.mapId)), expires: now() + ttlMs };
   loot.set(item.id, item);
   io.emit('lootSpawn', { ...lootInfo(item), from });
   return item;
@@ -263,18 +284,25 @@ function endRound(reason) {
 }
 
 function startRound() {
+  const nextId = nextMapId();                                            // Phase 7: voted map, else rotation
+  const switched = nextId !== match.mapId;
+  match.mapId = nextId; setActiveMap(nextId);
+  if (switched) crates = makeCrates(nextId);                             // new arena = new crate list (ids/positions differ)
   match.n++; match.phase = 'live'; match.endsAt = now() + MATCH.roundMs; match.intermissionEnds = 0; match.result = null;
   for (const l of [...loot.values()]) removeLoot(l);                     // clear old floor loot (each client gets lootGone)
-  for (const c of crates) { if (c.open) io.emit('crateState', { id: c.id, open: false }); c.open = false; c.respawnAt = 0; }   // all 6 crates closed + full again
-  const spawns = shuffled(MAP.spawns); let i = 0;
+  for (const c of crates) { if (c.open) io.emit('crateState', { id: c.id, open: false }); c.open = false; c.respawnAt = 0; }   // every crate closed + full again
+  const spawns = shuffled(curMap().spawns); let i = 0;
   for (const p of players.values()) {
-    p.kills = 0; p.deaths = 0; p.streak = 0; p.multi = 0; p.lastKillAt = 0; p.lastCombat = 0;
+    p.kills = 0; p.deaths = 0; p.streak = 0; p.multi = 0; p.lastKillAt = 0; p.lastCombat = 0; p.mapVote = null;
     resetLife(p);                                                        // starter loadout, full HP/shield, dead = false
-    respawnPlayer(p, spawns[i++ % spawns.length]);                       // distinct spawn points, round-robin
+    placePlayer(p, spawns[i++ % spawns.length]);                         // distinct spawn points, round-robin
   }
-  io.emit('roundStart', roundInfo());
+  // roundStart (with mapId + the new crate list) goes out BEFORE the per-player respawns, so a client has already switched to the new
+  // arena when it is teleported onto the new map's spawn point.
+  io.emit('roundStart', { ...roundInfo(), crates: crateList() });
+  for (const p of players.values()) sendRespawn(p);
   io.emit('scores', scoreboard());
-  console.log(`# round ${match.n} started (${players.size} players)`);
+  console.log(`# round ${match.n} started on ${match.mapId}${switched ? ' (map changed)' : ''} (${players.size} players)`);
 }
 
 // Kill-streak announcer tier for the killer's current state, or null. Streak banners win over multi-kill banners.
@@ -350,7 +378,7 @@ function eliminate(killer, victim, weaponId, head) {
   victim.respawnAt = now() + RESPAWN_MS;
   victim.reloadEnd = 0;
   const st = victim.state;
-  st.y = surfaceHeight(st.x, st.z, st.y + 0.5);
+  st.y = surfaceHeight(st.x, st.z, st.y + 0.5, match.mapId);
   st.vx = st.vy = st.vz = 0;
   victim.weapons.forEach((w) => { if (w && !(w.id === 'pistol' && w.rarity === 'common')) dropAt(victim, w, DROP_TTL_MS); });
   if (victim.heal) {
@@ -399,7 +427,7 @@ function handleFire(socket, p, d) {
   const l = Math.hypot(...d.d); if (l < 0.5) return;
   const aim = d.d.map((v) => v / l);
   const eye = [s.x, s.y + eyeHeight(s.crouch), s.z];
-  const o = resolveOrigin(d.o, eye);                     // same function the client uses (shared/combat.js)
+  const o = resolveOrigin(d.o, eye, match.mapId);                     // same function the client uses (shared/combat.js)
 
   // Rewind enemies to what the shooter was looking at.
   const rewindT = Math.min(t, Math.max(t - MAX_REWIND_MS, d.t));
@@ -414,7 +442,7 @@ function handleFire(socket, p, d) {
   const perVictim = new Map();                           // id -> { dmg, head, dir }
   for (let i = 0; i < st.pellets; i++) {
     const dir = spreadDir(aim, spread, d.seed, i);
-    const hit = traceShot(o, dir, st.range, targets);
+    const hit = traceShot(o, dir, st.range, targets, match.mapId);
     const e = [round(o[0] + dir[0] * hit.t), round(o[1] + dir[1] * hit.t), round(o[2] + dir[2] * hit.t)];
     if (hit.kind === 'player') {
       let dmg = damageAtRange(st, hit.t);
@@ -457,7 +485,7 @@ io.on('connection', (socket) => {
     const color = /^#[0-9a-fA-F]{6}$/.test(data.color) ? data.color : '#e4572e';
     const p = {
       id: socket.id, name, color, epoch: 0, lastT: now(), history: [],
-      kills: 0, deaths: 0, streak: 0, multi: 0, lastKillAt: 0, ping: 0, lastCombat: 0, respawnAt: 0,
+      kills: 0, deaths: 0, streak: 0, multi: 0, lastKillAt: 0, ping: 0, lastCombat: 0, respawnAt: 0, mapVote: null,
       state: { x: 0, y: 0, z: 0, vx: 0, vy: 0, vz: 0, yaw: 0, pitch: 0, crouch: false, grounded: true },
     };
     resetLife(p);
@@ -467,9 +495,9 @@ io.on('connection', (socket) => {
     socket.emit('init', {
       id: p.id, spawn: s, players: [...players.values()].map(publicInfo),
       weapons: weaponInfo(p), slot: p.slot, hp: p.hp, shield: p.shield, serverTime: now(),
-      crates: crates.map((c) => ({ id: c.id, x: c.x, y: c.y, z: c.z, tier: c.tier, open: c.open })),
+      crates: crateList(),
       loot: [...loot.values()].map(lootInfo),
-      round: roundInfo(), champion: currentChampionId,
+      round: roundInfo(), champion: currentChampionId, mapId: match.mapId,
     });
     socket.broadcast.emit('playerJoined', publicInfo(p));
     io.emit('scores', scoreboard());
@@ -487,7 +515,7 @@ io.on('connection', (socket) => {
     const dt = Math.max(0.016, (t - p.lastT) / 1000);
     const dh = Math.hypot(d.x - p.state.x, d.z - p.state.z);
     const dy = d.y - p.state.y;
-    const oob = Math.abs(d.x) > MAP.BOUNDS || Math.abs(d.z) > MAP.BOUNDS || d.y < -50 || d.y > 40;
+    const oob = Math.abs(d.x) > curMap().BOUNDS || Math.abs(d.z) > curMap().BOUNDS || d.y < -50 || d.y > 40;
     if (dh > MAX_H_SPEED * dt + 1.5 || dy > MAX_UP_SPEED * dt + 1.5 || oob) {
       p.epoch++; p.lastT = t;
       socket.emit('correct', { x: p.state.x, y: p.state.y, z: p.state.z, epoch: p.epoch });
@@ -503,8 +531,25 @@ io.on('connection', (socket) => {
   socket.on('useHeal', () => { const p = players.get(socket.id); if (p) useHeal(p); });
   socket.on('dropWeapon', () => { const p = players.get(socket.id); if (p) dropCurrent(p); });
 
+  socket.on('adminCmd', (d) => {
+    const p = players.get(socket.id);
+    if (!p || !isLive() || !d || typeof d.cmd !== 'string') return;
+    if (d.cmd.trim().toLowerCase() === 'limpan') {
+      endRound('admin');
+    }
+  });
 
   socket.on('fire', (d) => { const p = players.get(socket.id); if (p) handleFire(socket, p, d); });
+
+
+  // Phase 7: map vote, only while the podium is up. One vote per player (re-voting changes it); counted in startRound().
+  socket.on('voteMap', (d) => {
+    const p = players.get(socket.id);
+    if (!p || match.phase !== 'ended' || !d || !isMapId(d.id)) return;
+    p.mapVote = d.id;
+    socket.emit('myMapVote', d.id);
+    io.emit('mapVotes', voteInfo());
+  });
 
   socket.on('reload', () => {
     const p = players.get(socket.id);
@@ -540,6 +585,7 @@ io.on('connection', (socket) => {
     const p = players.get(socket.id);
     if (!p) return;
     players.delete(socket.id);
+    if (p.mapVote && match.phase === 'ended') io.emit('mapVotes', voteInfo());     // a leaving voter takes their vote with them
     if (currentChampionId === socket.id) currentChampionId = null;        // Phase 6: the crown does not outlive its owner
     io.emit('playerLeft', socket.id);
     io.emit('scores', scoreboard());

@@ -5,6 +5,8 @@
 //  3. rig           : every WeaponRig builder (public/js/weapons.js) built + fired + reloaded against stub three
 //  4. combat-inventory : server loot/heal/inventory flow
 //  5. character     : Phase 6 champion crown on createCharacter (visibility, setDead, shared assets, no lights / additive meshes)
+//  6. maps          : Phase 7 shared/map.js registry + per-map collision / raycast / movement + design validation of the symmetry arena
+//  7. world         : Phase 7 public/js/world.js map rebuild against a tracking three stub (disposal, in-place colliders, no leaks, no extra lights)
 import fs from 'fs'; import os from 'os'; import path from 'path'; import { spawnSync } from 'child_process'; import { fileURLToPath } from 'url';
 const root = path.join(path.dirname(fileURLToPath(import.meta.url)), '..'), T = path.join(root, 'tests');
 let bad = 0;
@@ -40,4 +42,12 @@ d = sandbox(['three'], [['shared', 'shared'], ['public/js/weapons.js', 'public/j
 for (const f of ['weapons.js', 'character.js']) fs.writeFileSync(path.join(d, 'public/js', f), fs.readFileSync(path.join(d, 'public/js', f), 'utf8').replaceAll("'/shared/", "'../../shared/"));
 fs.cpSync(path.join(T, 'character.test.mjs'), path.join(d, 'test.mjs'));
 run('character', d, 'test.mjs');
+// 6 (pure shared code, no stubs)
+run('maps', root, path.join(T, 'maps.test.mjs'));
+// 7 (three-world stub is installed AS `three`)
+d = sandbox([], [['shared', 'shared'], ['public/js/world.js', 'public/js/world.js']]);
+fs.cpSync(path.join(T, 'stubs', 'three-world'), path.join(d, 'node_modules', 'three'), { recursive: true });
+fs.writeFileSync(path.join(d, 'public/js/world.js'), fs.readFileSync(path.join(d, 'public/js/world.js'), 'utf8').replaceAll("'/shared/", "'../../shared/"));
+fs.cpSync(path.join(T, 'world.test.mjs'), path.join(d, 'test.mjs'));
+run('world', d, 'test.mjs');
 console.log(bad ? `\n${bad} suite(s) FAILED` : '\nALL SUITES PASSED'); process.exit(bad ? 1 : 0);

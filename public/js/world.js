@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import { MAP } from '/shared/map.js';
+import { getMap, DEFAULT_MAP_ID } from '/shared/map.js';
 
 // ---------- procedural textures (canvas, no asset files) ----------
 function canvasTex(size, draw, repeat = true) {
@@ -54,7 +54,11 @@ function worldUV(geo, w, h, d, tile = 4) {
   return geo;
 }
 
-export function buildWorld(scene) {
+// Phase 7: multi-map. buildWorld() creates the map-independent scenery once (fog, sky, skyline, lights, outer plain) and then
+// builds the ARENA (ground, boxes, ramps, jump pads) for one map into a single THREE.Group. setMap(id) removes that group, disposes
+// every geometry / material / texture inside it and builds the next one, so switching maps every round never leaks GPU memory.
+// `colliders` is one array that is cleared and refilled IN PLACE, so references held by main.js (camera raycasts) stay valid.
+export function buildWorld(scene, mapId = DEFAULT_MAP_ID) {
   const colliders = [];
   const horizon = '#bcd6ee';
   scene.fog = new THREE.Fog(horizon, 140, 420);
@@ -77,7 +81,7 @@ export function buildWorld(scene) {
     m.position.set(Math.cos(a) * r, h / 2 - 1, Math.sin(a) * r); scene.add(m);
   }
 
-  // ---- lights ----
+  // ---- lights (3 total, created once; the shadow frustum is fitted to each map in buildMap) ----
   scene.add(new THREE.HemisphereLight(0xcfe3ff, 0x4a5560, 0.95));
   const sun = new THREE.DirectionalLight(0xfff1d6, 1.15);
   sun.position.set(50, 90, 30);
@@ -87,62 +91,104 @@ export function buildWorld(scene) {
   sun.shadow.bias = -0.0005;
   scene.add(sun);
 
-  // ---- ground ----
-  const gt = TEX.ground(); gt.repeat.set((MAP.BOUNDS * 2 + 4) / 4, (MAP.BOUNDS * 2 + 4) / 4);
-  const ground = new THREE.Mesh(new THREE.PlaneGeometry(MAP.BOUNDS * 2 + 4, MAP.BOUNDS * 2 + 4), new THREE.MeshLambertMaterial({ map: gt }));
-  ground.rotation.x = -Math.PI / 2; ground.receiveShadow = true;
-  scene.add(ground); colliders.push(ground);
   const outer = new THREE.Mesh(new THREE.CircleGeometry(650, 32), new THREE.MeshLambertMaterial({ color: '#4d5a52' }));
   outer.rotation.x = -Math.PI / 2; outer.position.y = -0.05; scene.add(outer);
 
-  // ---- boxes ----
-  const mats = {};
-  const lineMat = new THREE.LineBasicMaterial({ color: '#1d232b', transparent: true, opacity: 0.45 });
-  for (const b of MAP.boxes) {
-    const key = b.tex + b.color;
-    if (!mats[key]) mats[key] = new THREE.MeshLambertMaterial({ map: TEX[b.tex || 'concrete'](), color: b.color });
-    const h = b.y1 - b.y0;
-    const geo = worldUV(new THREE.BoxGeometry(b.w, h, b.d), b.w, h, b.d, b.tex === 'crate' ? 2 : 4);
-    const mesh = new THREE.Mesh(geo, mats[key]);
-    mesh.position.set(b.x, (b.y0 + b.y1) / 2, b.z);
-    mesh.castShadow = mesh.receiveShadow = true;
-    scene.add(mesh); colliders.push(mesh);
-    const edges = new THREE.LineSegments(new THREE.EdgesGeometry(mesh.geometry), lineMat);
-    edges.position.copy(mesh.position); scene.add(edges);
+  // ---- the arena for one map ----
+  let arena = null, chev = null, padRings = [], curId = null;
 
+  function disposeArena() {
+    if (!arena) return;
+    scene.remove(arena);
+    const done = new Set();
+    arena.traverse((o) => {
+      if (o.geometry && !done.has(o.geometry)) { done.add(o.geometry); o.geometry.dispose(); }
+      const ms = Array.isArray(o.material) ? o.material : o.material ? [o.material] : [];
+      for (const m of ms) { if (done.has(m)) continue; done.add(m); if (m.map && !done.has(m.map)) { done.add(m.map); m.map.dispose(); } m.dispose(); }
+    });
+    arena = null; chev = null; padRings = []; colliders.length = 0;
   }
 
-  // ---- ramps (extruded triangle) ----
-  const rampTex = TEX.metal(); rampTex.repeat.set(0.25, 0.25);
-  for (const r of MAP.ramps) {
-    const vertical = r.dir >= 2, len = vertical ? r.d : r.w, width = vertical ? r.w : r.d;
-    const shape = new THREE.Shape(); shape.moveTo(0, 0); shape.lineTo(len, 0); shape.lineTo(len, r.h); shape.closePath();
-    const geo = new THREE.ExtrudeGeometry(shape, { depth: width, bevelEnabled: false });
-    geo.translate(-len / 2, 0, -width / 2);
-    const mesh = new THREE.Mesh(geo, new THREE.MeshLambertMaterial({ map: rampTex, color: r.color }));
-    mesh.position.set(r.x, 0, r.z);
-    mesh.rotation.y = [0, Math.PI, -Math.PI / 2, Math.PI / 2][r.dir];
-    mesh.castShadow = mesh.receiveShadow = true;
-    scene.add(mesh); colliders.push(mesh);
-    const edges = new THREE.LineSegments(new THREE.EdgesGeometry(geo), lineMat);
-    edges.position.copy(mesh.position); edges.rotation.copy(mesh.rotation); scene.add(edges);
+  function buildArena(id) {
+    const M = getMap(id);
+    curId = M.id;
+    arena = new THREE.Group(); arena.name = 'arena:' + M.id;
+    const add = (o) => { arena.add(o); return o; };
+
+    // shadow frustum fitted to this map (compound: +-145 as before)
+    const R = M.BOUNDS + 10;
+    Object.assign(sun.shadow.camera, { left: -R, right: R, top: R, bottom: -R });
+    if (sun.shadow.camera.updateProjectionMatrix) sun.shadow.camera.updateProjectionMatrix();
+
+    // ---- ground ----
+    const size = M.BOUNDS * 2 + 4;
+    const gt = TEX.ground(); gt.repeat.set(size / 4, size / 4);
+    const ground = new THREE.Mesh(new THREE.PlaneGeometry(size, size), new THREE.MeshLambertMaterial({ map: gt, color: (M.theme && M.theme.ground) || '#ffffff' }));
+    ground.rotation.x = -Math.PI / 2; ground.receiveShadow = true;
+    add(ground); colliders.push(ground);
+
+    // ---- boxes ----
+    const mats = {};
+    const lineMat = new THREE.LineBasicMaterial({ color: '#1d232b', transparent: true, opacity: 0.45 });
+    for (const b of M.boxes) {
+      const key = b.tex + b.color;
+      if (!mats[key]) mats[key] = new THREE.MeshLambertMaterial({ map: TEX[b.tex || 'concrete'](), color: b.color });
+      const h = b.y1 - b.y0;
+      const geo = worldUV(new THREE.BoxGeometry(b.w, h, b.d), b.w, h, b.d, b.tex === 'crate' ? 2 : 4);
+      const mesh = new THREE.Mesh(geo, mats[key]);
+      mesh.position.set(b.x, (b.y0 + b.y1) / 2, b.z);
+      mesh.castShadow = mesh.receiveShadow = true;
+      add(mesh); colliders.push(mesh);
+      const edges = new THREE.LineSegments(new THREE.EdgesGeometry(mesh.geometry), lineMat);
+      edges.position.copy(mesh.position); add(edges);
+    }
+
+    // ---- ramps (extruded triangle) ----
+    const rampTex = TEX.metal(); rampTex.repeat.set(0.25, 0.25);
+    const rampMats = {};
+    for (const r of M.ramps) {
+      const vertical = r.dir >= 2, len = vertical ? r.d : r.w, width = vertical ? r.w : r.d;
+      const shape = new THREE.Shape(); shape.moveTo(0, 0); shape.lineTo(len, 0); shape.lineTo(len, r.h); shape.closePath();
+      const geo = new THREE.ExtrudeGeometry(shape, { depth: width, bevelEnabled: false });
+      geo.translate(-len / 2, 0, -width / 2);
+      const mat = rampMats[r.color] || (rampMats[r.color] = new THREE.MeshLambertMaterial({ map: rampTex, color: r.color }));
+      const mesh = new THREE.Mesh(geo, mat);
+      mesh.position.set(r.x, 0, r.z);
+      mesh.rotation.y = [0, Math.PI, -Math.PI / 2, Math.PI / 2][r.dir];
+      mesh.castShadow = mesh.receiveShadow = true;
+      add(mesh); colliders.push(mesh);
+      const edges = new THREE.LineSegments(new THREE.EdgesGeometry(geo), lineMat);
+      edges.position.copy(mesh.position); edges.rotation.copy(mesh.rotation); add(edges);
+    }
+
+    // ---- jump pads: emissive scrolling chevrons + launch column ----
+    chev = TEX.chevron(); chev.repeat.set(1, 1.5);
+    const baseMat = new THREE.MeshStandardMaterial({ color: '#10242b', metalness: 0.6, roughness: 0.4 });
+    const topMat = new THREE.MeshBasicMaterial({ map: chev }), ringMat = new THREE.MeshBasicMaterial({ color: '#c8fffb' });
+    for (const p of M.pads) {
+      const base = new THREE.Mesh(new THREE.CylinderGeometry(p.r + 0.15, p.r + 0.2, 0.14, 28), baseMat);
+      base.position.set(p.x, 0.07, p.z); add(base);
+      const top = new THREE.Mesh(new THREE.CircleGeometry(p.r, 28), topMat);
+      top.rotation.x = -Math.PI / 2; top.position.set(p.x, 0.16, p.z); add(top);
+      const ring = new THREE.Mesh(new THREE.TorusGeometry(p.r, 0.07, 8, 32), ringMat);
+      ring.rotation.x = Math.PI / 2; ring.position.set(p.x, 0.2, p.z); add(ring); padRings.push(ring);
+    }
+
+    scene.add(arena);
+    scene.updateMatrixWorld(true);
   }
 
-  // ---- jump pads: emissive scrolling chevrons + launch column ----
-  const chev = TEX.chevron(); chev.repeat.set(1, 1.5);
-  const padRings = [];
-  for (const p of MAP.pads) {
-    const base = new THREE.Mesh(new THREE.CylinderGeometry(p.r + 0.15, p.r + 0.2, 0.14, 28), new THREE.MeshStandardMaterial({ color: '#10242b', metalness: 0.6, roughness: 0.4 }));
-    base.position.set(p.x, 0.07, p.z); scene.add(base);
-    const top = new THREE.Mesh(new THREE.CircleGeometry(p.r, 28), new THREE.MeshBasicMaterial({ map: chev }));
-    top.rotation.x = -Math.PI / 2; top.position.set(p.x, 0.16, p.z); scene.add(top);
-    const ring = new THREE.Mesh(new THREE.TorusGeometry(p.r, 0.07, 8, 32), new THREE.MeshBasicMaterial({ color: '#c8fffb' }));
-    ring.rotation.x = Math.PI / 2; ring.position.set(p.x, 0.2, p.z); scene.add(ring); padRings.push(ring);
-  }
-
-  scene.updateMatrixWorld(true);
+  buildArena(mapId);
   return {
     colliders,
-    update(t) { chev.offset.y = -t * 0.9; for (const r of padRings) r.scale.setScalar(1 + 0.04 * Math.sin(t * 4)); },
+    get mapId() { return curId; },
+    // Switch to another map (no-op when it is already built). Everything of the old arena is disposed first.
+    setMap(id) {
+      const next = getMap(id).id;
+      if (next === curId && arena) return false;
+      disposeArena(); buildArena(next); return true;
+    },
+    update(t) { if (chev) chev.offset.y = -t * 0.9; for (const r of padRings) r.scale.setScalar(1 + 0.04 * Math.sin(t * 4)); },
+    dispose() { disposeArena(); },
   };
 }

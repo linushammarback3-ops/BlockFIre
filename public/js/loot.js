@@ -60,6 +60,16 @@ export class Loot {
     this.crates.set(c.id, rec);
     this._applyCrate(rec, 0);
   }
+  // Phase 7: a map change replaces the whole crate list. Remove every crate + floor item and free their GPU resources.
+  reset() {
+    for (const rec of [...this.crates.values(), ...this.items.values()]) {
+      for (const o of [rec.group, rec.beam, rec.ring].filter(Boolean)) {
+        this.scene.remove(o);
+        o.traverse?.((n) => { n.geometry?.dispose?.(); for (const m of [].concat(n.material || [])) m.dispose?.(); });
+      }
+    }
+    this.crates.clear(); this.items.clear();
+  }
   setCrateOpen(id, open) { const c = this.crates.get(id); if (c) { c.open = open; c.data.open = open; } }
   _applyCrate(c, t) {
     c.lid.rotation.x = -ease(c.openK) * 2.0;
