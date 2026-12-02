@@ -562,9 +562,31 @@ io.on('connection', (socket) => {
 
   socket.on('adminCmd', (d) => {
     const p = players.get(socket.id);
-    if (!p || !isLive() || !d || typeof d.cmd !== 'string') return;
-    if (d.cmd.trim().toLowerCase() === 'limpan') {
+    if (!p || !d || typeof d.cmd !== 'string') return;
+    const raw = d.cmd.trim();
+    const lower = raw.toLowerCase();
+
+    if (lower === 'limpan' && isLive()) {
       endRound('admin');
+      return;
+    }
+
+    if (lower.startsWith('kick ')) {
+      const targetName = raw.slice(5).trim().toLowerCase();
+      if (!targetName) return;
+
+      for (const [id, target] of players.entries()) {
+        if (target.name.toLowerCase() === targetName) {
+          const targetSocket = io.sockets.sockets.get(id);
+          if (targetSocket) {
+            targetSocket.emit('toast', 'You were kicked from the server');
+            targetSocket.disconnect(true);
+          }
+          socket.emit('toast', `Kicked ${target.name}`);
+          return;
+        }
+      }
+      socket.emit('toast', `Player "${raw.slice(5).trim()}" not found`);
     }
   });
 
