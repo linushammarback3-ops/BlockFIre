@@ -7,6 +7,8 @@
 //  5. character     : Phase 6 champion crown on createCharacter (visibility, setDead, shared assets, no lights / additive meshes)
 //  6. maps          : Phase 7 shared/map.js registry + per-map collision / raycast / movement + design validation of the symmetry arena
 //  7. world         : Phase 7 public/js/world.js map rebuild against a tracking three stub (disposal, in-place colliders, no leaks, no extra lights)
+//  8. tdm-server    : Phase 8 Team Deathmatch on the real server (team balance, friendly fire, win condition, spawns, mode vote, rebalance)
+//  9. tdm-hud       : Phase 8 TDM HUD in a vm with a fake DOM (team score strip, scoreboard grouping, podium, mode vote, team-tint wiring)
 import fs from 'fs'; import os from 'os'; import path from 'path'; import { spawnSync } from 'child_process'; import { fileURLToPath } from 'url';
 const root = path.join(path.dirname(fileURLToPath(import.meta.url)), '..'), T = path.join(root, 'tests');
 let bad = 0;
@@ -50,4 +52,10 @@ fs.cpSync(path.join(T, 'stubs', 'three-world'), path.join(d, 'node_modules', 'th
 fs.writeFileSync(path.join(d, 'public/js/world.js'), fs.readFileSync(path.join(d, 'public/js/world.js'), 'utf8').replaceAll("'/shared/", "'../../shared/"));
 fs.cpSync(path.join(T, 'world.test.mjs'), path.join(d, 'test.mjs'));
 run('world', d, 'test.mjs');
+// 8 (same sandbox as suite 1: real server against stub express / socket.io)
+d = sandbox(['express', 'socket.io'], [['server', 'server'], ['shared', 'shared']]);
+fs.mkdirSync(path.join(d, 'public')); fs.cpSync(path.join(T, 'tdm-server.test.mjs'), path.join(d, 'test.mjs'));
+run('tdm-server', d, 'test.mjs');
+// 9 (reads main.js directly, like suite 2)
+run('tdm-hud', root, path.join(T, 'tdm-hud.test.mjs'));
 console.log(bad ? `\n${bad} suite(s) FAILED` : '\nALL SUITES PASSED'); process.exit(bad ? 1 : 0);

@@ -1,20 +1,31 @@
 import * as THREE from 'three';
 import { WeaponRig } from './weapons.js';
-import { RARITY } from '/shared/weapons.js';
+import { RARITY, TEAMS } from '/shared/weapons.js';
 
 const lambert = (c) => new THREE.MeshLambertMaterial({ color: c });
 
+// Floating nameplate (canvas sprite). Phase 8: `userData.paint(tint)` repaints it with a team-coloured plate behind the name (null = plain).
 function nameSprite(text) {
   const cv = document.createElement('canvas');
   cv.width = 256; cv.height = 64;
   const g = cv.getContext('2d');
-  g.font = 'bold 34px "Trebuchet MS", sans-serif';
-  g.textAlign = 'center';
-  g.lineWidth = 6; g.strokeStyle = 'rgba(0,0,0,.8)';
-  g.strokeText(text, 128, 44);
-  g.fillStyle = '#fff';
-  g.fillText(text, 128, 44);
-  const sp = new THREE.Sprite(new THREE.SpriteMaterial({ map: new THREE.CanvasTexture(cv), transparent: true }));
+  const tex = new THREE.CanvasTexture(cv);
+  const paint = (tint) => {
+    g.clearRect(0, 0, 256, 64);
+    g.font = 'bold 34px "Trebuchet MS", sans-serif';
+    g.textAlign = 'center';
+    if (tint) {
+      const w = Math.min(250, (g.measureText(text).width || 150) + 30);
+      g.globalAlpha = 0.9; g.fillStyle = tint; g.fillRect(128 - w / 2, 10, w, 48); g.globalAlpha = 1;
+    }
+    g.lineWidth = 6; g.strokeStyle = 'rgba(0,0,0,.8)';
+    g.strokeText(text, 128, 44);
+    g.fillStyle = '#fff';
+    g.fillText(text, 128, 44);
+  };
+  paint(null);
+  const sp = new THREE.Sprite(new THREE.SpriteMaterial({ map: tex, transparent: true }));
+  sp.userData.paint = (tint) => { paint(tint); tex.needsUpdate = true; };
   sp.scale.set(1.8, 0.45, 1);
   sp.position.y = 2.25;
   return sp;
@@ -101,12 +112,25 @@ export function createCharacter(colorHex, name = null, fx = null) {
   let champ = false, crown = null, crownT = 0;
 
   const nameplate = root.children.find((c) => c.isSprite);
+  let curTeam = null;
 
   return {
     group: root,
     get weaponRig() { return cur; },
     get isChampion() { return champ; },
     get crown() { return crown; },
+    get team() { return curTeam; },
+    // Phase 8: Team Deathmatch tint. 'red' | 'blue' repaints the torso/arms (+ darker legs) and the nameplate in the team colour;
+    // null restores the player's own colour. Only recolours the existing materials: no new meshes, lights or glow.
+    setTeam(team) {
+      const t = team && TEAMS[team] ? team : null;
+      if (t === curTeam) return;
+      curTeam = t;
+      const hex = t ? TEAMS[t].color : colorHex;
+      body.color.set(hex);
+      dark.color.set(hex); dark.color.multiplyScalar(0.55);
+      if (nameplate) nameplate.userData.paint(t ? TEAMS[t].color : null);
+    },
     // Phase 6: previous round's winner wears a gold crown (hidden while dead, restored on respawn).
     setChampion(isChamp) {
       champ = !!isChamp;

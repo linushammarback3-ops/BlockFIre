@@ -2,7 +2,7 @@ import * as THREE from 'three';
 import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
 import { C, createPlayerState, stepPlayer } from '/shared/movement.js';
 import { traceShot, resolveOrigin } from '/shared/combat.js';
-import { getStats, reloadTime, spreadDeg, spreadDir, recoilKick, RARITY, ADS, CONSUMABLES, tracerColor, MATCH } from '/shared/weapons.js';
+import { getStats, reloadTime, spreadDeg, spreadDir, recoilKick, RARITY, ADS, CONSUMABLES, tracerColor, MATCH, TEAMS } from '/shared/weapons.js';
 import { buildWorld } from './world.js';
 import { setActiveMap, DEFAULT_MAP_ID } from '/shared/map.js';
 import { createCharacter } from './character.js';
@@ -65,6 +65,13 @@ const wstats = (w) => { const k = w.id + ':' + w.rarity; let st = _ws.get(k); if
 // Phase 4 match state (server-authoritative; endsAt / intermissionEnds are SERVER clock ms -> compare with serverNow()).
 let round = { n: 1, phase: 'live', endsAt: 0, intermissionEnds: 0, timeLimit: MATCH.roundMs, killLimit: MATCH.killLimit, result: null };
 const roundLive = () => round.phase === 'live';
+// ---- Phase 8 team helpers (tests/hud.test.mjs slices this region out of main.js and runs it, keep it self-contained) ----
+const teamById = new Map();                           // socket id -> 'red' | 'blue' (null / absent in FFA); fed by init, playerJoined and every `scores` row
+let teamScores = { red: 0, blue: 0 };                 // team kills this round (server-authoritative: roundInfo.teamScores + `teamScores` event)
+const isTdm = () => round.mode === 'tdm';
+const myTeam = () => (isTdm() ? (teamById.get(myId) ?? null) : null);
+const isTeammate = (id) => { const t = myTeam(); return !!t && teamById.get(id) === t; };   // friendly fire is off: teammates are never targets
+// ---- end Phase 8 team helpers ----
 
 // ---------- Input & Settings ----------
 let jumpQueued = false, mouseHeld = false, fireQueuedAt = -1e9;
@@ -88,7 +95,7 @@ const input = createInput(settings, {
     else if (a === 'slot1') { if (!mapVoteKey(0)) switchTo(0); }      // Phase 7: during the podium 1/2/.. vote for the next map
     else if (a === 'slot2') { if (!mapVoteKey(1)) switchTo(1); }
     else if (a === 'slot3') { if (!mapVoteKey(2)) switchTo(2); }
-    else if (a === 'heal') socket.emit('useHeal');
+    else if (a === 'heal') { if (!mapVoteKey(3)) socket.emit('useHeal'); }      // Phase 8: on the podium, 3/4 vote for the next mode (after the maps)
     else if (a === 'interact') interact();
     else if (a === 'drop') socket.emit('dropWeapon');
   },
@@ -104,7 +111,7 @@ const cmdBox = $('cmdbox'), cmdInput = $('cmdinput');
 cmdInput.addEventListener('keydown', (e) => {
   e.stopPropagation();
   if (e.code === 'Enter') {
-    const val = cmdInput.value.trim().toLowerCase();
+    const val = cmdInput.value.trim();
     if (val) socket.emit('adminCmd', { cmd: val });
     cmdInput.value = '';
     cmdBox.style.display = 'none';
@@ -118,7 +125,7 @@ cmdInput.addEventListener('keydown', (e) => {
 
 addEventListener('keydown', (e) => {
   if (e.target.tagName === 'INPUT' || ui.isOpen()) return;
-  if (e.code === 'KeyP' && joined && roundLive()) {
+  if (e.code === 'KeyP' && joined) {
     e.preventDefault();
     cmdBox.style.display = 'block';
     cmdInput.value = '';
@@ -198,12 +205,27 @@ function applyChampion(id) {
   for (const [rid, r] of remotes) r.char.setChampion(championId !== null && rid === championId);
 }
 
+// Phase 8: paint every character with its team colour in TDM (and restore the player's own colour in FFA). Cheap + idempotent (setTeam no-ops).
+function applyTeams() {
+  const on = isTdm();
+  if (myChar) myChar.setTeam(on ? (teamById.get(myId) ?? null) : null);
+  for (const [id, r] of remotes) r.char.setTeam(on ? (teamById.get(id) ?? null) : null);
+}
+// The scoreboard rows are the roster: rebuild the team map from them, repaint only when something changed.
+function syncTeams(rows) {
+  let changed = false; const seen = new Set();
+  for (const r of rows) { seen.add(r.id); const t = r.team ?? null; if (teamById.get(r.id) !== t) { teamById.set(r.id, t); changed = true; } }
+  for (const id of [...teamById.keys()]) if (!seen.has(id)) { teamById.delete(id); changed = true; }
+  if (changed) applyTeams();
+}
+
 function addRemote(p) {
   if (p.id === myId || remotes.has(p.id)) return;
   const char = createCharacter(p.color, p.name, fx);
   char.setWeapon(p.w, p.r || 'common', 0.01);
   char.setDead(!!p.dead);
   char.setChampion(!!p.champ);
+  char.setTeam(isTdm() ? (teamById.get(p.id) ?? null) : null);
   scene.add(char.group);
   remotes.set(p.id, { char, cur: { ...p }, target: { ...p }, w: p.w, r: p.r || 'common', dead: !!p.dead, name: p.name });
   $('count').textContent = remotes.size + 1;
@@ -232,6 +254,7 @@ socket.on('init', ({ id, spawn, players, weapons, slot: s, hp: h, shield: sh, he
   Object.assign(me, createPlayerState(spawn.x, spawn.y, spawn.z));
   prev = { x: me.x, y: me.y, z: me.z };
   applyMap(mapId0 ?? rinfo?.mapId);                                  // Phase 7: build the server's current arena before anything is placed in it
+  teamById.clear(); players.forEach((p) => teamById.set(p.id, p.team ?? null));
   players.forEach(addRemote);
   applyChampion(champion ?? rinfo?.champion ?? null);
   hp = h; shield = sh;
@@ -245,11 +268,13 @@ socket.on('init', ({ id, spawn, players, weapons, slot: s, hp: h, shield: sh, he
   joined = true;
   sizeCompass();
   if (rinfo) applyRound(rinfo);
+  applyTeams();                                                     // Phase 8: needs round.mode, so after applyRound
 });
-socket.on('playerJoined', addRemote);
+socket.on('playerJoined', (p) => { teamById.set(p.id, p.team ?? null); addRemote(p); applyTeams(); });
 socket.on('playerLeft', (id) => {
   const r = remotes.get(id);
   if (r) { scene.remove(r.char.group); remotes.delete(id); }
+  teamById.delete(id);
   if (id === championId) championId = null;                       // the crown leaves with its owner
   $('count').textContent = remotes.size + 1;
 });
@@ -278,7 +303,7 @@ socket.on('knockback', ({ vx, vy, vz }) => {
 });
 socket.on('toast', toast);
 socket.on('disconnect', () => { msg.textContent = 'Disconnected from server'; });
-socket.on('scores', (s) => { scores = s; updateLeader(); if ($('score').style.display === 'block') renderScores(); });
+socket.on('scores', (s) => { scores = s; syncTeams(s); updateLeader(); if ($('score').style.display === 'block') renderScores(); });
 
 socket.on('ammo', (d) => {
   const w = inv[d.slot]; if (!w) return;
@@ -332,16 +357,17 @@ socket.on('hurt', ({ dmg, hp: h, shield: s, from }) => {
   a.innerHTML = `<span style="transform:rotate(${-ang}rad)">−${dmg}</span>`;   // number stays upright while the arrow rotates
   $('dmgring').appendChild(a); setTimeout(() => a.remove(), 1700);
 });
-function addKillFeed(kname, vname, w, head, assist, mine) {
+function addKillFeed(kname, vname, w, head, assist, mine, kteam = null, vteam = null) {
   const feed = $('killfeed');
   if (!feed) return;
   const row = document.createElement('div');
   if (mine) row.className = 'me';
-  const add = (tag, cls, text) => { const e = document.createElement(tag); if (cls) e.className = cls; e.textContent = text; row.appendChild(e); };
-  add('span', '', kname);
+  const add = (tag, cls, text) => { const e = document.createElement(tag); if (cls) e.className = cls; e.textContent = text; row.appendChild(e); return e; };
+  const tint = (el, t) => { if (t && TEAMS[t]) el.style.color = TEAMS[t].color; };     // Phase 8: names in team colours
+  tint(add('span', '', kname), kteam);
   add('span', 'w', w ? (getStats(w)?.name || String(w)) : '');
   if (head) add('span', 'hs', 'HS');
-  add('span', '', vname);
+  tint(add('span', '', vname), vteam);
   if (assist && assist.name) add('span', 'w', `+ ${assist.name}`);
   feed.appendChild(row);
   while (feed.children.length > 6) feed.firstChild.remove();
@@ -354,8 +380,8 @@ function killPop(text) {
   $('killpopup').appendChild(pop);
   setTimeout(() => pop.remove(), 2000);
 }
-socket.on('kill', ({ killer, victim, kname, vname, w, head, assist, assists }) => {
-  addKillFeed(kname, vname, w, head, assist, killer === myId || victim === myId);
+socket.on('kill', ({ killer, victim, kname, vname, w, head, assist, assists, kteam, vteam }) => {
+  addKillFeed(kname, vname, w, head, assist, killer === myId || victim === myId, kteam, vteam);
   if (killer === myId) killPop(`ELIMINATED ${vname}`);
   if (assist && assist.id === myId) killPop(`ASSIST COUNTS AS KILL (${assist.share}%)`);
   const mine = (assists || []).find((a) => a.id === myId);
@@ -407,14 +433,14 @@ socket.on('respawn', ({ x, y, z, epoch: e, hp: h, shield: s, weapons, slot: sl, 
 });
 
 // --- Phase 4: rounds + streak banners ---
-socket.on('roundEnd', (info) => { applyRound(info); applyChampion(info.champion); SFX.roundEnd(); });
+socket.on('roundEnd', (info) => { applyRound(info); applyChampion(info.champion); applyTeams(); SFX.roundEnd(); });
 socket.on('roundStart', (info) => {
   const switched = applyMap(info.mapId);                             // Phase 7: new arena? (sent before the respawn teleport)
   if (switched && info.crates) info.crates.forEach((c) => loot.addCrate(c));
-  myMapVote = null;
-  applyRound(info); applyChampion(info.champion);
+  myMapVote = null; myModeVote = null;
+  applyRound(info); applyChampion(info.champion); applyTeams();                 // Phase 8: the new round may be TDM (or FFA again)
   $('streak').textContent = '';
-  toast(`Round ${info.n} — go!${switched ? ' · ' + (info.mapName || '') : ''}`); SFX.roundStart();
+  toast(`Round ${info.n} — go!${switched ? ' · ' + (info.mapName || '') : ''}${isTdm() ? ' · Team Deathmatch' : ''}`); SFX.roundStart();
 });
 socket.on('streak', ({ id, name, tier, label, streak }) => {
   const box = $('streak'), mine = id === myId, d = document.createElement('div');
@@ -524,7 +550,7 @@ function tryFire(now) {
   const camStart = [cpos.x + camDir[0] * k, cpos.y + camDir[1] * k, cpos.z + camDir[2] * k];
 
   const targets = [];
-  for (const [id, r] of remotes) if (!r.dead) targets.push({ id, x: r.cur.x, y: r.cur.y, z: r.cur.z, crouch: r.cur.crouch });
+  for (const [id, r] of remotes) if (!r.dead && !isTeammate(id)) targets.push({ id, x: r.cur.x, y: r.cur.y, z: r.cur.z, crouch: r.cur.crouch });
 
   const aimHit = traceShot(camStart, camDir, st.range, targets);
   const aimPt = [
@@ -691,34 +717,79 @@ function updateHud() {
   n.innerHTML = `${w.mag} <small>/ ${w.reserve}</small>`;
   n.classList.toggle('low', w.mag <= Math.ceil(st.mag * 0.25));
 }
+// Phase 8: TDM groups the table by team (header row with the team score, then its players, each with a team badge); FFA is a flat list.
+function scoreRow(s, cls = '') {
+  const tr = document.createElement('tr'); tr.className = [s.id === myId ? 'me' : '', cls].filter(Boolean).join(' ');
+  [s.name, s.kills, s.deaths, s.id === myId ? Math.round(rtt) : s.ping].forEach((v, i) => {
+    const td = document.createElement('td'); td.textContent = v;
+    if (i === 0 && s.team && TEAMS[s.team]) { const t = document.createElement('span'); t.className = 'tbadge ' + s.team; t.textContent = TEAMS[s.team].name.toUpperCase(); td.append(' ', t); }
+    if (i === 0 && s.champ) { const b = document.createElement('span'); b.className = 'champ'; b.textContent = 'CHAMPION'; td.appendChild(b); }   // Phase 6 badge
+    tr.appendChild(td);
+  });
+  return tr;
+}
 function renderScores() {
   const rows = [...scores].sort((a, b) => b.kills - a.kills || a.deaths - b.deaths);
-  const body = $('scorebody'); body.innerHTML = '';
-  for (const s of rows) {
-    const tr = document.createElement('tr'); if (s.id === myId) tr.className = 'me';
-    [s.name, s.kills, s.deaths, s.id === myId ? Math.round(rtt) : s.ping].forEach((v, i) => {
-      const td = document.createElement('td'); td.textContent = v;
-      if (i === 0 && s.champ) { const b = document.createElement('span'); b.className = 'champ'; b.textContent = 'CHAMPION'; td.appendChild(b); }   // Phase 6 badge
-      tr.appendChild(td);
-    });
-    body.appendChild(tr);
+  const body = $('scorebody'); body.textContent = '';
+  if (!isTdm()) { for (const s of rows) body.appendChild(scoreRow(s)); return; }
+  for (const t of ['red', 'blue']) {
+    const mem = rows.filter((s) => s.team === t);
+    const hr = document.createElement('tr'), td = document.createElement('td');
+    hr.className = `teamhead ${t}${myTeam() === t ? ' mine' : ''}`; td.colSpan = 4;
+    td.textContent = `${TEAMS[t].name.toUpperCase()} TEAM · ${teamScores[t] || 0} kills · ${mem.length} player${mem.length === 1 ? '' : 's'}`;
+    hr.appendChild(td); body.appendChild(hr);
+    for (const s of mem) body.appendChild(scoreRow(s, 'team-' + t));
   }
+  for (const s of rows) if (!s.team) body.appendChild(scoreRow(s));          // (nobody should be teamless, but never hide a player)
 }
 setInterval(() => { if ($('score').style.display === 'block') renderScores(); }, 500);
+$('scorebody').style.userSelect = 'text';
+$('scorebody').addEventListener('click', (e) => {
+  const row = e.target.closest('tr');
+  if (!row || row.classList.contains('teamhead') || row.classList.contains('me')) return;
+  const nameCell = row.querySelector('td');
+  if (!nameCell) return;
+  const targetName = [...nameCell.childNodes]
+    .filter((n) => n.nodeType === 3)
+    .map((n) => n.textContent)
+    .join('')
+    .trim();
+  if (!targetName) return;
+
+  navigator.clipboard?.writeText(targetName).catch(() => {});
+  $('score').style.display = 'none';
+  cmdBox.style.display = 'block';
+  cmdInput.value = `kick ${targetName}`;
+  cmdInput.focus();
+  if (document.pointerLockElement) document.exitPointerLock();
+});
 
 // ---------- Phase 4 HUD: round timer, leader, podium, scope overlay, compass ----------
 let lastSec = -1;
 function applyRound(info) {
   round = { ...round, ...info };
+  if (info.teamScores) teamScores = info.teamScores;                   // Phase 8: every roundInfo carries the team scores
   $('rnum').textContent = `Round ${round.n}`;
-  $('rmap').textContent = round.mapName || '';
+  $('rmap').textContent = [round.mapName, isTdm() ? (round.modeName || 'Team Deathmatch') : ''].filter(Boolean).join(' · ');
   lastSec = -1;
   updateLeader();
   if (round.phase === 'ended' && round.result) showRoundEnd(round); else { $('roundend').style.display = 'none'; renderMapVote(round); }
 }
+const tmEl = (tag, text, color) => { const e = document.createElement(tag); e.textContent = text; if (color) e.style.color = color; return e; };
+// Phase 8: TDM replaces the leader line with the Red vs Blue score strip (#rteams) + "You are RED · first to 30"; FFA keeps the old display.
+function updateTeamHud() {
+  const el = $('rlead'), mt = myTeam();
+  $('rteams').style.display = 'flex';
+  $('rredn').textContent = String(teamScores.red || 0); $('rbluen').textContent = String(teamScores.blue || 0);
+  $('rredbox').classList.toggle('mine', mt === 'red'); $('rbluebox').classList.toggle('mine', mt === 'blue');
+  if (mt) el.append('You are ', tmEl('b', TEAMS[mt].name.toUpperCase(), TEAMS[mt].color), ` · first to ${round.killLimit}`);
+  else el.textContent = `First team to ${round.killLimit} kills`;
+}
 function updateLeader() {
   const rows = [...scores].sort((a, b) => b.kills - a.kills || a.deaths - b.deaths), top = rows[0], el = $('rlead');
   el.textContent = '';
+  if (isTdm()) { updateTeamHud(); return; }
+  $('rteams').style.display = 'none';
   if (!top || top.kills === 0) { el.textContent = `First to ${round.killLimit} kills`; return; }
   const b = document.createElement('b'); b.textContent = top.id === myId ? 'You' : top.name;
   el.append('★ ', b, ` ${top.kills} / ${round.killLimit}`);
@@ -736,16 +807,29 @@ function updateRoundHud() {
 }
 function showRoundEnd(info) {
   const r = info.result, pod = $('podium'); pod.textContent = '';
+  const team = r.mode === 'tdm';                                 // Phase 8: Team Deathmatch round (podium = the winning team's top players)
   mouseHeld = false; $('prompt').style.display = 'none';
   $('rtitle').textContent = `ROUND ${r.n} COMPLETE`;
-  $('rwinner').textContent = r.draw ? 'No winner' : (r.winnerId === myId ? 'You win!' : `${r.podium[0].name} wins`);
-  $('rchamp').style.display = r.draw ? 'none' : 'inline-block';                       // Phase 6: the winner is crowned champion
-  $('rreason').textContent = r.draw ? 'Nobody scored this round' : r.reason === 'kills' ? `First to ${info.killLimit} kills` : 'Time limit reached';
+  if (team) {
+    const wt = r.winnerTeam && TEAMS[r.winnerTeam], ts = r.teamScores || { red: 0, blue: 0 };
+    $('rwinner').textContent = wt ? `${wt.name} Team wins` : 'Draw';
+    $('rwinner').style.color = wt ? wt.color : '';
+    const sc = $('rscore'); sc.textContent = ''; sc.style.display = 'block';
+    const mine = (t) => (isTdm() && myTeam() === t ? ' (you)' : '');
+    sc.append(tmEl('span', `${TEAMS.red.name.toUpperCase()}${mine('red')} ${ts.red}`, TEAMS.red.color), ' – ', tmEl('span', `${ts.blue} ${TEAMS.blue.name.toUpperCase()}${mine('blue')}`, TEAMS.blue.color));
+    $('rreason').textContent = r.draw ? 'Teams are tied' : r.reason === 'kills' ? `First team to ${info.killLimit} kills` : 'Time limit reached';
+    $('rchamp').style.display = 'none';                          // the CHAMPION badge goes on the winning team's top player (podium below)
+  } else {
+    $('rwinner').textContent = r.draw ? 'No winner' : (r.winnerId === myId ? 'You win!' : `${r.podium[0].name} wins`);
+    $('rwinner').style.color = ''; $('rscore').style.display = 'none';
+    $('rchamp').style.display = r.draw ? 'none' : 'inline-block';                       // Phase 6: the winner is crowned champion
+    $('rreason').textContent = r.draw ? 'Nobody scored this round' : r.reason === 'kills' ? `First to ${info.killLimit} kills` : 'Time limit reached';
+  }
   for (const i of [1, 0, 2]) {                                   // classic podium order: 2nd, 1st, 3rd
     const e = r.podium[i]; if (!e) continue;
-    const d = document.createElement('div'); d.className = `pod p${i + 1}${e.id === myId ? ' me' : ''}`;
+    const d = document.createElement('div'); d.className = `pod p${i + 1}${e.id === myId ? ' me' : ''}${team && e.team ? ' t-' + e.team : ''}`;
     const n = document.createElement('div'); n.className = 'pn'; n.textContent = e.name;
-    if (i === 0 && !r.draw) { const cb = document.createElement('span'); cb.className = 'champ'; cb.textContent = 'CHAMPION'; n.appendChild(cb); }
+    if (!r.draw && e.id === r.winnerId) { const cb = document.createElement('span'); cb.className = 'champ'; cb.textContent = 'CHAMPION'; n.appendChild(cb); }
     const k = document.createElement('div'); k.className = 'pk'; k.textContent = `${e.kills} kills · ${e.deaths} deaths`;
     const b = document.createElement('div'); b.className = 'bar'; b.textContent = i + 1;
     d.append(n, k, b); pod.appendChild(d);
@@ -774,19 +858,47 @@ function renderMapVote(info) {
   });
   const nx = document.createElement('div'); nx.className = 'mvnext'; nx.textContent = info.nextMapName ? `Next map: ${info.nextMapName}` : '';
   box.append(label, row, nx);
+  // Phase 8: mode vote (FFA / TDM) under the map vote; keys continue after the maps (3, 4 ...). Only shown when the server offers a choice.
+  const modes = info.modes || [];
+  if (modes.length > 1) {
+    const mv = info.modeVotes || {};
+    const ml = document.createElement('div'); ml.className = 'mvl mvm'; ml.textContent = `Vote for the next mode (press ${maps.length + 1}-${maps.length + modes.length} or click)`;
+    const mr = document.createElement('div'); mr.className = 'mvrow';
+    modes.forEach((m, i) => {
+      const b = document.createElement('button'); b.type = 'button';
+      b.className = 'mvb' + (m.id === myModeVote ? ' sel' : '') + (m.id === info.nextModeId ? ' next' : '');
+      const k = document.createElement('span'); k.className = 'mvk'; k.textContent = String(maps.length + i + 1);
+      const n = document.createElement('span'); n.className = 'mvn'; n.textContent = String(mv[m.id] || 0);
+      b.append(k, ' ' + m.name + ' ', n);
+      b.onclick = () => voteMode(m.id);
+      mr.appendChild(b);
+    });
+    const mn = document.createElement('div'); mn.className = 'mvnext'; mn.textContent = info.nextModeName ? `Next mode: ${info.nextModeName}` : '';
+    box.append(ml, mr, mn);
+  }
   box.style.display = 'block';
+}
+let myModeVote = null;
+function voteMode(id) {
+  if (round.phase !== 'ended') return;
+  myModeVote = id; socket.emit('voteMode', { id }); renderMapVote(round);    // optimistic; the server echoes myModeVote
 }
 function voteMap(id) {
   if (round.phase !== 'ended') return;
   myMapVote = id; socket.emit('voteMap', { id }); renderMapVote(round);     // optimistic; the server echoes myMapVote
 }
-function mapVoteKey(i) {                                         // true = the key press was used as a vote
-  const m = (round.maps || [])[i];
-  if (round.phase !== 'ended' || !m) return false;
-  voteMap(m.id); return true;
+function mapVoteKey(i) {                                         // true = the key press was used as a vote (maps first, then modes)
+  if (round.phase !== 'ended') return false;
+  const maps = round.maps || [], modes = round.modes || [];
+  if (i < maps.length) { voteMap(maps[i].id); return true; }
+  const m = modes.length > 1 ? modes[i - maps.length] : null;
+  if (!m) return false;
+  voteMode(m.id); return true;
 }
-socket.on('mapVotes', ({ votes, next, nextName }) => {
-  round = { ...round, mapVotes: votes, nextMapId: next, nextMapName: nextName };
+socket.on('teamScores', (t) => { if (t) { teamScores = t; if (isTdm()) updateLeader(); } });     // Phase 8: live team kills
+socket.on('myModeVote', (id) => { myModeVote = id; if (round.phase === 'ended') renderMapVote(round); });
+socket.on('mapVotes', ({ votes, next, nextName, modeVotes, nextMode, nextModeName }) => {
+  round = { ...round, mapVotes: votes, nextMapId: next, nextMapName: nextName, ...(modeVotes ? { modeVotes, nextModeId: nextMode, nextModeName } : {}) };
   if (round.phase === 'ended') renderMapVote(round);
 });
 socket.on('myMapVote', (id) => { myMapVote = id; if (round.phase === 'ended') renderMapVote(round); });
@@ -944,4 +1056,4 @@ function frame(now) {
 requestAnimationFrame(frame);
 
 // Debug handle for automated tests / console poking.
-window.__bf = { get round() { return round; }, get championId() { return championId; }, get scopeK() { return scopeK; }, setView(y, p) { yaw = y; pitch = p; }, fx, get adsK() { return adsK; }, me, remotes, get inv() { return inv; }, get hp() { return hp; }, get dead() { return dead; }, get slot() { return slot; }, socket, camera, scene, loot, get crates() { return loot.crates; } };
+window.__bf = { get round() { return round; }, get teamScores() { return teamScores; }, get team() { return myTeam(); }, teamById, get championId() { return championId; }, get scopeK() { return scopeK; }, setView(y, p) { yaw = y; pitch = p; }, fx, get adsK() { return adsK; }, me, remotes, get inv() { return inv; }, get hp() { return hp; }, get dead() { return dead; }, get slot() { return slot; }, socket, camera, scene, loot, get crates() { return loot.crates; } };

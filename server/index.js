@@ -9,6 +9,7 @@ import { traceShot, resolveOrigin } from '../shared/combat.js';
 import {
   getStats, reloadTime, spreadDeg, spreadDir, damageAtRange, startingLoadout, newWeaponInstance, WEAPONS,
   LOOT, CONSUMABLES, rollRarity, rollWeaponId, rollConsumable, MATCH, STREAK_LABELS,
+  MODES, MODE_ORDER, MODE_LIST, DEFAULT_MODE, isModeId, modeKillLimit, TEAMS, TEAM_IDS,
 } from '../shared/weapons.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -42,11 +43,24 @@ const round = (n) => Math.round(n * 100) / 100;      // (number rounding helper;
 const now = () => Date.now();
 const eyeHeight = (c) => (c ? 1.05 : 1.55);
 
-function safeSpawn(self) {
-  // Pick the spawn point whose nearest living enemy is farthest away (random among the best 3).
-  const enemies = [...players.values()].filter((p) => p !== self && !p.dead);
-  const scored = curMap().spawns.map((s) => ({
-    s, d: enemies.length ? Math.min(...enemies.map((e) => Math.hypot(e.state.x - s.x, e.state.z - s.z))) : Math.random() * 100,
+// Phase 8: team helpers. `p.team` is 'red' | 'blue' in TDM and null in FFA. Friendly fire is always off between teammates.
+const tdm = () => match.mode === 'tdm';
+const sameTeam = (a, b) => tdm() && !!a.team && a.team === b.team;
+// Spawn candidates for a player: in TDM on a symmetric map (team-tagged spawns) their own base; otherwise (FFA, or `compound`) every spawn.
+function spawnPool(p) {
+  const all = curMap().spawns;
+  if (tdm() && p.team && curMap().symmetric) { const mine = all.filter((s) => s.team === p.team); if (mine.length) return mine; }
+  return all;
+}
+// Pick the spawn point whose nearest living ENEMY is farthest away (random among the best 3). In FFA everybody is an enemy; in TDM only the
+// other team counts (so a team-tagged base is chosen from the own base, and `compound` falls back to farthest-from-enemies over all spawns).
+// opts.exclude: Set of spawn objects already taken this round start; opts.enemies: explicit [{x,z}] (round-start placement).
+function safeSpawn(self, opts = {}) {
+  const foes = opts.enemies ?? [...players.values()].filter((p) => p !== self && !p.dead && !sameTeam(p, self)).map((e) => e.state);
+  let pool = spawnPool(self);
+  if (opts.exclude) { const free = pool.filter((s) => !opts.exclude.has(s)); if (free.length) pool = free; }
+  const scored = pool.map((s) => ({
+    s, d: foes.length ? Math.min(...foes.map((e) => Math.hypot(e.x - s.x, e.z - s.z))) : Math.random() * 100,
   })).sort((a, b) => b.d - a.d);
   return scored[Math.floor(Math.random() * Math.min(3, scored.length))].s;
 }
@@ -54,7 +68,10 @@ function safeSpawn(self) {
 // ---------------- match rounds (Phase 4) ----------------
 // phase 'live'  : normal play until `endsAt` (5 min) or until someone reaches MATCH.killLimit kills.
 // phase 'ended' : podium overlay for MATCH.intermissionMs; combat + looting are frozen, then startRound() resets everything.
-const match = { n: 1, phase: 'live', endsAt: now() + MATCH.roundMs, intermissionEnds: 0, result: null, mapId: DEFAULT_MAP_ID };
+// Phase 8: `mode` ('ffa' | 'tdm') is chosen per round like the map (voted on the podium; no votes / ties keep the current mode). BF_MODE picks the
+// first round's mode (default ffa). `teamScore` = team kills this round (persists when players leave); reset by startRound().
+const START_MODE = isModeId(process.env.BF_MODE) ? process.env.BF_MODE : DEFAULT_MODE;
+const match = { n: 1, phase: 'live', endsAt: now() + MATCH.roundMs, intermissionEnds: 0, result: null, mapId: DEFAULT_MAP_ID, mode: START_MODE, teamScore: { red: 0, blue: 0 } };
 const isLive = () => match.phase === 'live';
 // Phase 7: multi-map. `match.mapId` is the arena of the CURRENT round. startRound() switches to the next map: the one most voted for
 // during the intermission (voteMap), otherwise simple rotation through MAP_ORDER. The server always passes the id explicitly to the
@@ -69,25 +86,65 @@ function nextMapId() {
   const order = MAP_ORDER.map((_, i) => MAP_ORDER[(cur + 1 + i) % MAP_ORDER.length]);      // rotation order starting after the current map
   return (max > 0 ? order.find((id) => t[id] === max) : order[0]);                          // most votes; ties + no votes -> rotation order
 }
-const voteInfo = () => { const next = nextMapId(); return { votes: mapVotes(), next, nextName: mapName(next) }; };
+// Phase 8: mode vote (same podium, same one-vote-per-player rules). Most votes wins; no votes or a tie that includes the current mode keeps it.
+const modeVotes = () => { const t = Object.fromEntries(MODE_ORDER.map((id) => [id, 0])); for (const p of players.values()) if (p.modeVote && p.modeVote in t) t[p.modeVote]++; return t; };
+function nextModeId() {
+  const t = modeVotes(), max = Math.max(...Object.values(t));
+  const cur = MODE_ORDER.indexOf(match.mode);
+  const order = MODE_ORDER.map((_, i) => MODE_ORDER[(cur + i) % MODE_ORDER.length]);        // current mode first, then the others in order
+  return max > 0 ? order.find((id) => t[id] === max) : match.mode;
+}
+const voteInfo = () => { const next = nextMapId(), nm = nextModeId(); return { votes: mapVotes(), next, nextName: mapName(next), modeVotes: modeVotes(), nextMode: nm, nextModeName: MODES[nm].name }; };
 // Phase 6: round-winner cosmetics. The previous round's winner (socket id) wears the champion crown until another player wins a
 // round, a round ends in a draw, or the champion leaves. Purely cosmetic: it never touches combat, loot or movement.
 let currentChampionId = null;
 const roundInfo = () => ({
   n: match.n, phase: match.phase, endsAt: match.endsAt, intermissionEnds: match.intermissionEnds,
-  timeLimit: MATCH.roundMs, killLimit: MATCH.killLimit, result: match.phase === 'ended' ? match.result : null,
+  timeLimit: MATCH.roundMs, killLimit: modeKillLimit(match.mode), result: match.phase === 'ended' ? match.result : null,
+  mode: match.mode, modeName: MODES[match.mode].name, modes: MODE_LIST, teamScores: { ...match.teamScore },
   champion: currentChampionId,
   mapId: match.mapId, mapName: mapName(match.mapId), maps: MAP_LIST,
-  ...(match.phase === 'ended' ? { mapVotes: mapVotes(), nextMapId: nextMapId(), nextMapName: mapName(nextMapId()) } : {}),
+  ...(match.phase === 'ended' ? { mapVotes: mapVotes(), nextMapId: nextMapId(), nextMapName: mapName(nextMapId()), modeVotes: modeVotes(), nextModeId: nextModeId(), nextModeName: MODES[nextModeId()].name } : {}),
 });
 const ranked = () => [...players.values()].sort((a, b) => b.kills - a.kills || a.deaths - b.deaths);
 
 const weaponInfo = (p) => p.weapons.map((w) => (w ? { ...w } : null));
 const curW = (p) => p.weapons[p.slot] || null;
-const publicInfo = (p) => ({ id: p.id, name: p.name, color: p.color, w: curW(p)?.id ?? null, r: curW(p)?.rarity ?? 'common', dead: p.dead, champ: p.id === currentChampionId, ...p.state });
+const publicInfo = (p) => ({ id: p.id, name: p.name, color: p.color, w: curW(p)?.id ?? null, r: curW(p)?.rarity ?? 'common', dead: p.dead, champ: p.id === currentChampionId, team: p.team, ...p.state });
 
 function scoreboard() {
-  return [...players.values()].map((p) => ({ id: p.id, name: p.name, kills: p.kills, deaths: p.deaths, ping: p.ping, champ: p.id === currentChampionId }));
+  return [...players.values()].map((p) => ({ id: p.id, name: p.name, kills: p.kills, deaths: p.deaths, ping: p.ping, champ: p.id === currentChampionId, team: p.team }));
+}
+
+// ---- Phase 8: team assignment / balance ----
+const teamCount = (t) => { let n = 0; for (const p of players.values()) if (p.team === t) n++; return n; };
+// Smaller team gets the newcomer; equal sizes -> the team that is behind on score, then a coin flip.
+function pickTeam() {
+  const r = teamCount('red'), b = teamCount('blue');
+  if (r !== b) return r < b ? 'red' : 'blue';
+  if (match.teamScore.red !== match.teamScore.blue) return match.teamScore.red < match.teamScore.blue ? 'red' : 'blue';
+  return Math.random() < 0.5 ? 'red' : 'blue';
+}
+// Keep |red - blue| <= 1: move players from the bigger team (a dead player first, else the most recent joiner). Returns the moved players.
+function rebalanceTeams() {
+  const moved = [];
+  for (let guard = 0; guard < players.size; guard++) {
+    const r = teamCount('red'), b = teamCount('blue');
+    if (Math.abs(r - b) <= 1) break;
+    const from = r > b ? 'red' : 'blue', to = from === 'red' ? 'blue' : 'red';
+    const cand = [...players.values()].filter((p) => p.team === from);
+    const mv = [...cand].reverse().find((p) => p.dead) || cand.at(-1);
+    mv.team = to; moved.push(mv);
+    io.to(mv.id).emit('toast', `Teams rebalanced: you are now ${TEAMS[to].name}`);
+  }
+  return moved;
+}
+// Round start: FFA clears teams. TDM keeps existing teams (continuity) and fixes imbalance; when teams do not exist yet (mode just switched
+// from FFA) the players are snake-drafted R,B,B,R,R,B... by last round's ranking so the teams start evenly matched.
+function setupTeams() {
+  if (!tdm()) { for (const p of players.values()) p.team = null; return; }
+  if ([...players.values()].some((p) => !p.team)) ranked().forEach((p, i) => { p.team = (i % 4 === 0 || i % 4 === 3) ? 'red' : 'blue'; });
+  rebalanceTeams();
 }
 
 function resetLife(p) {
@@ -272,37 +329,58 @@ function shuffled(a) { const r = [...a]; for (let i = r.length - 1; i > 0; i--) 
 
 function endRound(reason) {
   if (!isLive()) return;
-  const podium = ranked().slice(0, 3).map((p) => ({ id: p.id, name: p.name, color: p.color, kills: p.kills, deaths: p.deaths }));
-  const draw = !podium.length || podium[0].kills === 0;                 // nobody scored: "no winner"
+  // Phase 8: TDM winner = higher team score (reaching the kill limit first means being ahead); equal scores = draw. The podium then lists the
+  // WINNING team's top 3 and the champion crown goes to that team's top player. FFA is unchanged.
+  const isTdm = tdm(), ts = { ...match.teamScore };
+  const winnerTeam = isTdm && ts.red !== ts.blue ? (ts.red > ts.blue ? 'red' : 'blue') : null;
+  const rows = isTdm && winnerTeam ? ranked().filter((p) => p.team === winnerTeam) : ranked();
+  const podium = rows.slice(0, 3).map((p) => ({ id: p.id, name: p.name, color: p.color, kills: p.kills, deaths: p.deaths, team: p.team }));
+  const draw = isTdm ? !winnerTeam : (!podium.length || podium[0].kills === 0);       // FFA: nobody scored = "no winner"
   match.phase = 'ended';
   match.intermissionEnds = now() + MATCH.intermissionMs;
-  match.result = { n: match.n, reason, draw, winnerId: draw ? null : podium[0].id, podium };
+  match.result = { n: match.n, reason, draw, winnerId: draw || !podium.length ? null : podium[0].id, podium, mode: match.mode, winnerTeam, teamScores: isTdm ? ts : null };
   currentChampionId = match.result.winnerId;                              // Phase 6: new winner takes the crown; a draw (no winner) clears it
   io.emit('roundEnd', roundInfo());
   io.emit('scores', scoreboard());
-  console.log(`# round ${match.n} over (${reason}) winner: ${draw ? '-' : podium[0].name}`);
+  console.log(`# round ${match.n} over (${reason}) ${isTdm ? `TDM red ${ts.red} - ${ts.blue} blue, winner: ${winnerTeam || '-'}` : `winner: ${draw ? '-' : podium[0].name}`}`);
 }
 
 function startRound() {
+  const lastMode = match.mode;
   const nextId = nextMapId();                                            // Phase 7: voted map, else rotation
   const switched = nextId !== match.mapId;
   match.mapId = nextId; setActiveMap(nextId);
+  match.mode = nextModeId();                                             // Phase 8: voted mode (read BEFORE the votes are cleared below)
   if (switched) crates = makeCrates(nextId);                             // new arena = new crate list (ids/positions differ)
+  const modeChanged = match.mode !== lastMode;
+  match.teamScore = { red: 0, blue: 0 };
   match.n++; match.phase = 'live'; match.endsAt = now() + MATCH.roundMs; match.intermissionEnds = 0; match.result = null;
   for (const l of [...loot.values()]) removeLoot(l);                     // clear old floor loot (each client gets lootGone)
   for (const c of crates) { if (c.open) io.emit('crateState', { id: c.id, open: false }); c.open = false; c.respawnAt = 0; }   // every crate closed + full again
-  const spawns = shuffled(curMap().spawns); let i = 0;
+  setupTeams();                                                          // Phase 8 (needs last round's kills for the snake draft: before the reset below)
   for (const p of players.values()) {
-    p.kills = 0; p.deaths = 0; p.streak = 0; p.multi = 0; p.lastKillAt = 0; p.lastCombat = 0; p.mapVote = null;
+    p.kills = 0; p.deaths = 0; p.streak = 0; p.multi = 0; p.lastKillAt = 0; p.lastCombat = 0; p.mapVote = null; p.modeVote = null;
     resetLife(p);                                                        // starter loadout, full HP/shield, dead = false
-    placePlayer(p, spawns[i++ % spawns.length]);                         // distinct spawn points, round-robin
+  }
+  if (!tdm()) {
+    const spawns = shuffled(curMap().spawns); let i = 0;
+    for (const p of players.values()) placePlayer(p, spawns[i++ % spawns.length]);   // distinct spawn points, round-robin
+  } else {                                                               // TDM: teams alternate; each picks a free spawn farthest from the enemies already placed
+    const red = [...players.values()].filter((p) => p.team === 'red'), blue = [...players.values()].filter((p) => p.team === 'blue');
+    const order = []; for (let k = 0; k < Math.max(red.length, blue.length); k++) { if (red[k]) order.push(red[k]); if (blue[k]) order.push(blue[k]); }
+    const used = new Set(), placed = [];
+    for (const p of order) {
+      const s = safeSpawn(p, { exclude: used, enemies: placed.filter((q) => q.team !== p.team).map((q) => q.state) });
+      used.add(s); placePlayer(p, s); placed.push(p);
+    }
   }
   // roundStart (with mapId + the new crate list) goes out BEFORE the per-player respawns, so a client has already switched to the new
   // arena when it is teleported onto the new map's spawn point.
   io.emit('roundStart', { ...roundInfo(), crates: crateList() });
   for (const p of players.values()) sendRespawn(p);
   io.emit('scores', scoreboard());
-  console.log(`# round ${match.n} started on ${match.mapId}${switched ? ' (map changed)' : ''} (${players.size} players)`);
+  io.emit('teamScores', { ...match.teamScore });
+  console.log(`# round ${match.n} started on ${match.mapId}${switched ? ' (map changed)' : ''} mode ${match.mode}${modeChanged ? ' (mode changed)' : ''} (${players.size} players)`);
 }
 
 // Kill-streak announcer tier for the killer's current state, or null. Streak banners win over multi-kill banners.
@@ -362,7 +440,7 @@ function eliminate(killer, victim, weaponId, head) {
   }
   if (assist) {
     const ap = players.get(assist.id);
-    if (ap) ap.kills++;
+    if (ap) { ap.kills++; if (tdm() && ap.team && ap.team !== victim.team) match.teamScore[ap.team]++; }
   }
   const assists = [...totals.values()]
     .filter((a) => a.dmg > 0 && !(assist && a.id === assist.id))
@@ -373,6 +451,7 @@ function eliminate(killer, victim, weaponId, head) {
     killer.streak = (killer.streak || 0) + 1;
     killer.multi = tk - (killer.lastKillAt || 0) <= MATCH.multiWindowMs ? (killer.multi || 0) + 1 : 1;
     killer.lastKillAt = tk;
+    if (tdm() && killer.team && killer.team !== victim.team) match.teamScore[killer.team]++;     // Phase 8: team score = sum of team kills
   }
   victim.streak = 0; victim.multi = 0;
   victim.respawnAt = now() + RESPAWN_MS;
@@ -387,13 +466,14 @@ function eliminate(killer, victim, weaponId, head) {
   }
   if (Math.random() < 0.35) spawnLoot({ kind: 'item', type: Math.random() < 0.5 ? 'shield25' : 'medkit' }, st.x, st.y, st.z, DROP_TTL_MS, null);
   victim.weapons = [null, null, null];
-  io.emit('kill', { killer: killer.id, victim: victim.id, kname: killer.name, vname: victim.name, w: weaponId, head, assist, assists });
+  io.emit('kill', { killer: killer.id, victim: victim.id, kname: killer.name, vname: victim.name, w: weaponId, head, assist, assists, kteam: killer.team, vteam: victim.team });
   io.to(victim.id).emit('died', { by: killer.id, byName: killer.name, w: weaponId, respawnIn: RESPAWN_MS, x: st.x, y: st.y, z: st.z });
   io.emit('scores', scoreboard());
+  if (tdm()) io.emit('teamScores', { ...match.teamScore });
   if (killer !== victim) {
     const tier = streakTier(killer);
     if (tier) io.emit('streak', { id: killer.id, name: killer.name, tier, label: STREAK_LABELS[tier], streak: killer.streak, multi: killer.multi });
-    if (killer.kills >= MATCH.killLimit) endRound('kills');
+    if (tdm() ? TEAM_IDS.some((t) => match.teamScore[t] >= MATCH.tdmKillLimit) : killer.kills >= MATCH.killLimit) endRound('kills');
   }
 }
 
@@ -433,7 +513,7 @@ function handleFire(socket, p, d) {
   const rewindT = Math.min(t, Math.max(t - MAX_REWIND_MS, d.t));
   const targets = [];
   for (const q of players.values()) {
-    if (q === p || q.dead) continue;
+    if (q === p || q.dead || sameTeam(p, q)) continue;                // Phase 8: teammates are not targets (shots pass through them)
     const pos = posAt(q, rewindT);
     targets.push({ id: q.id, x: pos.x, y: pos.y, z: pos.z, crouch: pos.crouch });
   }
@@ -459,7 +539,7 @@ function handleFire(socket, p, d) {
 
   for (const [vid, a] of perVictim) {
     const v = players.get(vid);
-    if (!v || v.dead) continue;
+    if (!v || v.dead || sameTeam(p, v)) continue;                      // Phase 8: defence in depth, no friendly damage / hit marker / knockback
     const dmg = Math.max(1, Math.round(a.dmg));
     applyDamage(v, dmg, p);
     v.lastCombat = t;
@@ -473,34 +553,6 @@ function handleFire(socket, p, d) {
     }
   }
 }
-// ---------------- name filter ----------------
-const BANNED_WORDS = [
-  'nigger', 'nigga', 'nigr', 'negro', 'niga',
-  'jewhater', 'hitler', 'nazi', 'heil', 'holocaust', 'kike', 'kyke',
-  'faggot', 'fag', 'retard', 'tranny', 'spic', 'chink', 'gook',
-  'rape', 'rapist', 'pedo', 'pedophile', 'kys', 'jew', 'hater',
-];
-
-function cleanName(raw, fallbackId) {
-  const cleaned = String(raw ?? '').replace(/[^\w .-]/g, '').trim().slice(0, 16);
-  if (!cleaned) return `Player${fallbackId.slice(0, 3)}`;
-
-  const norm = cleaned
-    .toLowerCase()
-    .replace(/0/g, 'o')
-    .replace(/[1!|]/g, 'i')
-    .replace(/3/g, 'e')
-    .replace(/[4@]/g, 'a')
-    .replace(/[5$]/g, 's')
-    .replace(/7/g, 't')
-    .replace(/8/g, 'b')
-    .replace(/[^a-z]/g, '');
-
-  if (BANNED_WORDS.some((w) => norm.includes(w))) {
-    return `Player${fallbackId.slice(0, 3)}`;
-  }
-  return cleaned;
-}
 
 // ---------------- sockets ----------------
 io.on('connection', (socket) => {
@@ -509,12 +561,11 @@ io.on('connection', (socket) => {
 
   socket.on('join', (data = {}) => {
     if (players.has(socket.id)) return;
-    const name = cleanName(data.name, socket.id);
-
+    const name = String(data.name ?? '').replace(/[^\w .-]/g, '').slice(0, 16) || `Player${socket.id.slice(0, 3)}`;
     const color = /^#[0-9a-fA-F]{6}$/.test(data.color) ? data.color : '#e4572e';
     const p = {
       id: socket.id, name, color, epoch: 0, lastT: now(), history: [],
-      kills: 0, deaths: 0, streak: 0, multi: 0, lastKillAt: 0, ping: 0, lastCombat: 0, respawnAt: 0, mapVote: null,
+      kills: 0, deaths: 0, streak: 0, multi: 0, lastKillAt: 0, ping: 0, lastCombat: 0, respawnAt: 0, mapVote: null, modeVote: null, team: tdm() ? pickTeam() : null,
       state: { x: 0, y: 0, z: 0, vx: 0, vy: 0, vz: 0, yaw: 0, pitch: 0, crouch: false, grounded: true },
     };
     resetLife(p);
@@ -530,6 +581,7 @@ io.on('connection', (socket) => {
     });
     socket.broadcast.emit('playerJoined', publicInfo(p));
     io.emit('scores', scoreboard());
+    if (tdm()) io.emit('teamScores', { ...match.teamScore });
     console.log(`+ ${name} joined (${players.size} online)`);
   });
 
@@ -559,12 +611,12 @@ io.on('connection', (socket) => {
   socket.on('interact', (d) => { const p = players.get(socket.id); if (p) interact(p, d); });
   socket.on('useHeal', () => { const p = players.get(socket.id); if (p) useHeal(p); });
   socket.on('dropWeapon', () => { const p = players.get(socket.id); if (p) dropCurrent(p); });
-
   socket.on('adminCmd', (d) => {
     const p = players.get(socket.id);
     if (!p || !d || typeof d.cmd !== 'string') return;
     const raw = d.cmd.trim();
     const lower = raw.toLowerCase();
+    console.log(`[ADMIN] ${p.name}: ${raw}`);
 
     if (lower === 'limpan' && isLive()) {
       endRound('admin');
@@ -572,15 +624,21 @@ io.on('connection', (socket) => {
     }
 
     if (lower.startsWith('kick ')) {
-      const targetName = raw.slice(5).trim().toLowerCase();
+      const targetName = raw.slice(5).replace(/\s+/g, ' ').trim().toLowerCase();
       if (!targetName) return;
 
       for (const [id, target] of players.entries()) {
-        if (target.name.toLowerCase() === targetName) {
+        if (id === socket.id) continue;
+        const pName = target.name.replace(/\s+/g, ' ').trim().toLowerCase();
+        if (pName === targetName || pName.startsWith(targetName) || pName.includes(targetName)) {
+          console.log(`[ADMIN] Kicking "${target.name}" (${id})`);
           const targetSocket = io.sockets.sockets.get(id);
           if (targetSocket) {
-            targetSocket.emit('toast', 'You were kicked from the server');
             targetSocket.disconnect(true);
+          } else {
+            players.delete(id);
+            io.emit('playerLeft', id);
+            io.emit('scores', scoreboard());
           }
           socket.emit('toast', `Kicked ${target.name}`);
           return;
@@ -590,8 +648,8 @@ io.on('connection', (socket) => {
     }
   });
 
-  socket.on('fire', (d) => { const p = players.get(socket.id); if (p) handleFire(socket, p, d); });
 
+  socket.on('fire', (d) => { const p = players.get(socket.id); if (p) handleFire(socket, p, d); });
 
   // Phase 7: map vote, only while the podium is up. One vote per player (re-voting changes it); counted in startRound().
   socket.on('voteMap', (d) => {
@@ -599,6 +657,15 @@ io.on('connection', (socket) => {
     if (!p || match.phase !== 'ended' || !d || !isMapId(d.id)) return;
     p.mapVote = d.id;
     socket.emit('myMapVote', d.id);
+    io.emit('mapVotes', voteInfo());
+  });
+
+  // Phase 8: mode vote, same rules as voteMap. The broadcast `mapVotes` payload carries the mode counts too.
+  socket.on('voteMode', (d) => {
+    const p = players.get(socket.id);
+    if (!p || match.phase !== 'ended' || !d || !isModeId(d.id)) return;
+    p.modeVote = d.id;
+    socket.emit('myModeVote', d.id);
     io.emit('mapVotes', voteInfo());
   });
 
@@ -636,7 +703,8 @@ io.on('connection', (socket) => {
     const p = players.get(socket.id);
     if (!p) return;
     players.delete(socket.id);
-    if (p.mapVote && match.phase === 'ended') io.emit('mapVotes', voteInfo());     // a leaving voter takes their vote with them
+    if ((p.mapVote || p.modeVote) && match.phase === 'ended') io.emit('mapVotes', voteInfo());     // a leaving voter takes their votes with them
+    if (tdm()) rebalanceTeams();                                          // Phase 8: keep the teams within one player of each other
     if (currentChampionId === socket.id) currentChampionId = null;        // Phase 6: the crown does not outlive its owner
     io.emit('playerLeft', socket.id);
     io.emit('scores', scoreboard());

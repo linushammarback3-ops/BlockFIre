@@ -1,4 +1,4 @@
-# Blockfire (Phase 4)
+# Blockfire (Phase 8)
 
 3D third-person PvP looter shooter. Three.js client, Node + Express + Socket.io server. PvP only, no AI.
 
@@ -33,3 +33,6 @@ Top-edge compass shows closed loot crates (cyan = normal, gold = hot tier-1). A 
 Build `npm install`, start `npm start`. The server listens on `process.env.PORT || 3000`. Three.js is served from `node_modules`, no CDN.
 
 See HANDOFF.md for architecture, protocol, testing notes and what comes next.
+
+## Team Deathmatch (Phase 8)
+Modes: Free For All and Team Deathmatch (Red `#b5533c` vs Blue `#3c6eb5`). The mode and the next map are voted on the podium (keys 1-2 maps, 3-4 modes; ties and no votes keep the current mode). Teams auto-balance on join, round start and disconnect; no friendly fire (shots pass through teammates). First team to 30 team kills, or the higher score when the 5 minutes run out, wins; the podium shows the winning team's top players. Start the server in TDM with `BF_MODE=tdm npm start`.

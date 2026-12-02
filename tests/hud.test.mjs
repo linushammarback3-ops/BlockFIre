@@ -1,7 +1,11 @@
 import fs from 'fs'; import vm from 'vm';
+import { TEAMS } from '../shared/weapons.js';
 const src = fs.readFileSync(new URL('../public/js/main.js', import.meta.url), 'utf8');
 const a = src.indexOf('// ---------- Phase 4 HUD'), b = src.indexOf('// ---------- Main loop');
 const block = src.slice(a, b);
+// Phase 8: the team helpers (teamById, teamScores, isTdm, myTeam, isTeammate) live just above the networking code; run the REAL lines in the vm
+const th1 = src.indexOf('// ---- Phase 8 team helpers'), th2 = src.indexOf('// ---- end Phase 8 team helpers');
+const teamHelpers = src.slice(th1, th2);
 // socket handler block for streak banners
 const s1 = src.indexOf("socket.on('streak'"), s2 = src.indexOf('function sendState');
 const streakBlock = src.slice(s1, s2);
@@ -12,7 +16,7 @@ class El { constructor(tag){this.tag=tag;this.children=[];this.style={};this._t=
   appendChild(c){c.parent=this;this.children.push(c);return c;} remove(){ if(this.parent){const i=this.parent.children.indexOf(this); if(i>=0) this.parent.children.splice(i,1);} } get firstChild(){return this.children[0];}
   getContext(){ const calls=this.calls; const st={}; return new Proxy({}, {get:(t,k)=>k==='measureText'?()=>({width:10}):(typeof k==='string'&&/^(fill|stroke|move|line|begin|close|clear|set)/.test(k)?(...a)=>calls.push([k,...a]):t[k]), set:(t,k,v)=>{t[k]=v;return true;}}); } }
 const els = {}; const $ = (id) => (els[id] ||= new El(id));
-const ctx = { $, document: { createElement: (t) => new El(t) }, devicePixelRatio: 2, addEventListener(){}, Math, String, Set, Map, Array, Object, console, setTimeout: (f)=>0, performance: { now: () => 1000 },
+const ctx = { TEAMS, $, document: { createElement: (t) => new El(t) }, devicePixelRatio: 2, addEventListener(){}, Math, String, Set, Map, Array, Object, console, setTimeout: (f)=>0, performance: { now: () => 1000 },
   SFX: { rare(){}, streak(t){ctx.sfx.push(t)}, scope(){ctx.sfx.push('scope')} }, sfx: [] };
 vm.createContext(ctx);
 vm.runInContext(`
@@ -20,6 +24,7 @@ let scores = [], myId = 'me', yaw = 0, dead = false, scopeK = 0, scopeShown = fa
 const MATCH = { roundMs: 300000, killLimit: 15 };
 let round = { n: 1, phase: 'live', endsAt: 0, intermissionEnds: 0, timeLimit: 300000, killLimit: 15, result: null };
 const roundLive = () => round.phase === 'live';
+${teamHelpers}
 let srv = 1000000; const serverNow = () => srv;
 const me = { x: 0, y: 0, z: 0 };
 const loot = { crates: new Map() };

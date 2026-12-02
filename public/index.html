@@ -88,6 +88,13 @@
   #score h2 { margin: 0 0 8px; font-size: 18px; } #score table { width: 100%; border-collapse: collapse; font-size: 14px; }
   #score th { text-align: left; opacity: .6; font-weight: 400; border-bottom: 1px solid rgba(255,255,255,.2); } #score td, #score th { padding: 5px 6px; }
   #score th:nth-child(n+2), #score td:nth-child(n+2) { text-align: right; width: 70px; } #score tr.me td { color: var(--accent); font-weight: 700; }
+  /* Phase 8: team-grouped scoreboard */
+  #score tr.teamhead td { padding: 6px 8px; font-size: 12px; font-weight: 800; letter-spacing: 1px; color: #fff; text-align: left; width: auto; }
+  #score tr.teamhead.red td { background: #b5533c; } #score tr.teamhead.blue td { background: #3c6eb5; }
+  #score tr.teamhead.mine td { outline: 2px solid #fff; outline-offset: -2px; }
+  #score tr.team-red td:first-child { border-left: 4px solid #b5533c; } #score tr.team-blue td:first-child { border-left: 4px solid #3c6eb5; }
+  .tbadge { display: inline-block; margin-left: 4px; padding: 0 5px; border-radius: 3px; font-size: 9px; font-weight: 800; letter-spacing: 1px; line-height: 1.6; vertical-align: middle; color: #fff; }
+  .tbadge.red { background: #b5533c; } .tbadge.blue { background: #3c6eb5; }
 
   /* ---- Phase 4: top-centre stack = round timer + leader, then the compass ---- */
   #top { position: absolute; top: 8px; left: 50%; transform: translateX(-50%); width: min(44vw, 440px); display: flex; flex-direction: column; align-items: center; gap: 5px; }
@@ -99,6 +106,12 @@
   #rtime.low { color: #ff5a4d; animation: lowpulse 1s ease-in-out infinite; }
   @keyframes lowpulse { 50% { opacity: .55; } }
   #rlead { font-size: 12.5px; opacity: .92; white-space: nowrap; } #rlead b { color: var(--accent); }
+  /* Phase 8: Team Deathmatch score strip (Red vs Blue) shown in #roundhud instead of the FFA leader line */
+  #rteams { display: none; justify-content: center; align-items: stretch; gap: 8px; margin: 3px 0 2px; }
+  #rteams .tm { flex: 1 1 0; min-width: 78px; padding: 1px 10px; border-radius: 3px; font-size: 11px; font-weight: 800; letter-spacing: 1px; color: #fff; border: 2px solid transparent; }
+  #rteams .tm b { font-size: 22px; font-variant-numeric: tabular-nums; margin: 0 4px; vertical-align: middle; }
+  #rteams .tm.red { background: #b5533c; text-align: left; } #rteams .tm.blue { background: #3c6eb5; text-align: right; }
+  #rteams .tm.mine { border-color: #fff; box-shadow: 0 0 0 1px rgba(0,0,0,.5); }
   #compass { display: block; width: 100%; height: 36px; }
 
   /* kill-streak announcer */
@@ -135,6 +148,8 @@
   .pod .bar { border-radius: 3px 3px 0 0; display: grid; place-items: center; font-size: 30px; font-weight: 900; color: #15171b; text-shadow: none; }
   .pod.p1 .bar { height: 104px; background: #ffb703; } .pod.p2 .bar { height: 76px; background: #cbd5e1; } .pod.p3 .bar { height: 54px; background: #cd7f32; }
   .pod.me .pn { color: var(--accent); }
+  .pod.t-red .bar { background: #b5533c; color: #fff; } .pod.t-blue .bar { background: #3c6eb5; color: #fff; }
+  #rscore { display: none; font-size: 22px; font-weight: 900; letter-spacing: 1px; margin: 0 0 4px; }
   /* Phase 6: round-winner badge (scoreboard name cell, podium, round-end card) */
   .champ, #rchamp { display: inline-block; padding: 1px 6px; border-radius: 3px; background: #ffc933; color: #2a1d00; font-size: 10px; font-weight: 800; letter-spacing: 1px; line-height: 1.5; vertical-align: middle; text-shadow: none; }
   td .champ { margin-left: 8px; } .pod .pn .champ { display: block; margin: 3px auto 0; width: max-content; }
@@ -179,7 +194,7 @@
 <div id="overlay">
   <div id="card">
     <h1>Blockfire</h1>
-    <p>Phase 4: SMG &amp; marksman rifle, timed rounds, streaks &amp; loot compass.</p>
+    <p>Phase 8: Team Deathmatch, SMG &amp; marksman rifle, timed rounds, streaks &amp; loot compass.</p>
     <label>Name <input id="name" type="text" maxlength="16" placeholder="Player"></label>
     <label>Color <input id="color" type="color" value="#e4572e"></label>
     <button id="play">Play</button>
@@ -190,7 +205,7 @@
       <b>Space</b> or <b>Scroll Wheel</b> jump (one press per hop, no auto-bhop)<br>
       <b>1 / 2 / 3</b> or <b>Wheel Up</b> swap weapon · <b>E</b> open crate / pick up · <b>G</b> drop weapon · <b>Tab</b> scoreboard<br>
       Walk over a crate to open it. Shield cells, medkits and ammo are picked up automatically.<br>
-      Rounds: <b>5 min</b> or first to <b>15 kills</b>. Top-edge compass shows closed crates (cyan = normal, gold = hot). Hold <b>RMB</b> with the marksman rifle to scope.<br>
+      Rounds: <b>5 min</b> or first to <b>15 kills</b> (Free For All) / first team to <b>30 team kills</b> (Team Deathmatch: <b>Red</b> vs <b>Blue</b>, no friendly fire; vote the next map + mode on the podium with <b>1-4</b>). Top-edge compass shows closed crates (cyan = normal, gold = hot). Hold <b>RMB</b> with the marksman rifle to scope.<br>
       <b>Shift/C</b> crouch · <b>K / Backspace</b> unstuck · <b>Esc</b> free mouse<br>
       Bhop: press jump just <i>before</i> you land (~0.1 s window), air-strafe with A/D + mouse to build speed.
     </div>
@@ -206,7 +221,7 @@
   <div id="reload">Reloading<div><i id="reloadfill"></i></div></div>
   <div id="scope"><div class="ring"></div><i class="th"></i><i class="tv"></i><i class="hl"></i><i class="vl"></i><i class="post pl"></i><i class="post pr"></i><i class="post pt"></i><i class="post pb"></i><i class="dot"></i></div>
   <div id="top">
-    <div id="roundhud"><div id="rnum">Round 1</div><div id="rmap"></div><div id="rtime">5:00</div><div id="rlead">No kills yet</div></div>
+    <div id="roundhud"><div id="rnum">Round 1</div><div id="rmap"></div><div id="rtime">5:00</div><div id="rteams"><span class="tm red" id="rredbox">RED<b id="rredn">0</b></span><span class="tm blue" id="rbluebox"><b id="rbluen">0</b>BLUE</span></div><div id="rlead">No kills yet</div></div>
     <canvas id="compass"></canvas>
   </div>
   <div id="streak"></div>
@@ -226,10 +241,10 @@
   <div id="stats">Speed <b id="speed">0.0</b> m/s &nbsp;·&nbsp; Sprint <span id="sprint">100%</span> &nbsp;·&nbsp; Players <span id="count">1</span><div id="hops"></div></div>
   <div id="score"><h2>Scoreboard</h2><table><thead><tr><th>Player</th><th>Kills</th><th>Deaths</th><th>Ping</th></tr></thead><tbody id="scorebody"></tbody></table></div>
   <div id="death"><h2>ELIMINATED</h2><p id="dby"></p><p>Respawning in <span id="dtimer">3.0</span></p></div>
-  <div id="roundend"><div class="rcard"><div id="rtitle"></div><div id="rwinner"></div><span id="rchamp">CHAMPION</span><div id="rreason"></div><div id="podium"></div><div id="mapvote"></div><div id="rnext">Next round in <span id="rcount">8</span>s</div></div></div>
+  <div id="roundend"><div class="rcard"><div id="rtitle"></div><div id="rwinner"></div><div id="rscore"></div><span id="rchamp">CHAMPION</span><div id="rreason"></div><div id="podium"></div><div id="mapvote"></div><div id="rnext">Next round in <span id="rcount">8</span>s</div></div></div>
 </div>
 <div id="cmdbox" style="display:none;position:fixed;left:50%;top:42%;transform:translate(-50%,-50%);background:var(--panel);padding:12px 16px;border-radius:6px;border-top:3px solid var(--accent);z-index:25;">
-  <input id="cmdinput" type="text" maxlength="24" placeholder="Enter command..." style="padding:8px 10px;border:0;border-radius:3px;font:inherit;width:200px;">
+  <input id="cmdinput" type="text" maxlength="40" placeholder="Enter command..." style="padding:8px 10px;border:0;border-radius:3px;font:inherit;width:240px;">
 </div>
 
 <div id="pause" class="modal">

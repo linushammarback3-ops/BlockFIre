@@ -153,7 +153,18 @@ export const MATCH = {
   killLimit: 15,                // first player to this many kills wins the round immediately
   intermissionMs: 8000,         // winner / podium overlay duration before the automatic reset
   multiWindowMs: 4000,          // kills closer together than this chain into Double / Triple Kill
+  tdmKillLimit: 30,             // Phase 8: first TEAM to this many team kills wins a Team Deathmatch round (time limit is shared with FFA)
 };
+// Phase 8: game modes + teams. Mode is per round (voted on the podium, like the map). Team colours are the fixed Red / Blue tints the
+// client paints on characters + nameplates in TDM; `team` on shared/map.js spawns uses these ids.
+export const MODES = { ffa: { id: 'ffa', name: 'Free For All' }, tdm: { id: 'tdm', name: 'Team Deathmatch' } };
+export const MODE_ORDER = Object.keys(MODES);
+export const MODE_LIST = MODE_ORDER.map((id) => ({ id, name: MODES[id].name }));
+export const DEFAULT_MODE = 'ffa';
+export const isModeId = (id) => typeof id === 'string' && Object.prototype.hasOwnProperty.call(MODES, id);
+export const TEAMS = { red: { id: 'red', name: 'Red', color: '#b5533c' }, blue: { id: 'blue', name: 'Blue', color: '#3c6eb5' } };
+export const TEAM_IDS = Object.keys(TEAMS);
+export const modeKillLimit = (mode) => (mode === 'tdm' ? MATCH.tdmKillLimit : MATCH.killLimit);
 // Kill-streak announcer tiers (server decides, client styles by `tier`).
 export const STREAK_LABELS = { double: 'Double Kill', triple: 'Triple Kill', rampage: 'Rampage', unstoppable: 'Unstoppable' };
 

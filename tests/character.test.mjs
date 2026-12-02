@@ -32,4 +32,29 @@ ok(a.crown.rotation.y > y0, 'crown spins gently while visible');
 b.setChampion(true);
 ok(b.crown !== a.crown && b.crown.children[0].geometry === a.crown.children[0].geometry && b.crown.children[0].material === a.crown.children[0].material, 'geometries + material are shared between characters');
 b.setChampion(false); ok(!b.crown.visible, 'second character toggles independently');
+
+// ---------- Phase 8: team tint (setTeam) ----------
+{
+  const t = createCharacter('#e4572e', 'Tinted', null), other = createCharacter('#e4572e', 'Other', null);
+  const mats = (c) => [...new Set(all(c.group).filter((x) => x instanceof THREE.Mesh && x.material).map((m) => m.material))];
+  const by = (c, hex) => mats(c).filter((m) => m.color.hex === hex);
+  const nodes0 = all(t.group).length;
+  const plate = t.group.children.find((x) => x.isSprite), paints = []; const orig = plate.userData.paint; plate.userData.paint = (c) => { paints.push(c); orig(c); };
+  ok(t.team === null && by(t, '#e4572e').length === 2 && mats(t).length === 4, 'starts untinted: torso/arm material + a darker leg/cap material in the player colour, skin + metal');
+  t.setTeam('red');
+  ok(t.team === 'red' && by(t, '#b5533c').length === 2 && by(t, '#b5533c').some((m) => Math.abs(m.color.k - 0.55) < 1e-9) && by(t, '#b5533c').some((m) => m.color.k === 1), 'setTeam(red): body + (darker) legs/cap take Red #b5533c');
+  ok(by(t, '#e4572e').length === 0 && by(t, '#f1c27d').length === 1 && by(t, '#2b2f36').length === 1, 'skin and visor stay untouched; the player colour is gone while tinted');
+  ok(paints.length === 1 && paints[0] === '#b5533c' && plate.material.map.needsUpdate === true, 'the nameplate is repainted with the team colour and its texture flagged for upload');
+  t.setTeam('blue'); ok(t.team === 'blue' && by(t, '#3c6eb5').length === 2 && paints.at(-1) === '#3c6eb5', 'setTeam(blue): Blue #3c6eb5 on the mesh + nameplate');
+  const n = paints.length; t.setTeam('blue'); ok(paints.length === n, 'setting the same team again is a no-op (no repaint)');
+  t.setTeam('purple'); ok(t.team === null && by(t, '#e4572e').length === 2 && paints.at(-1) === null, 'an unknown team id behaves like null (own colour restored)');
+  t.setTeam('red'); t.setTeam(null);
+  ok(t.team === null && by(t, '#e4572e').length === 2 && by(t, '#e4572e').some((m) => Math.abs(m.color.k - 0.55) < 1e-9) && paints.at(-1) === null, 'setTeam(null) restores the player colour (body + 0.55x legs) and the plain nameplate');
+  t.setTeam('blue');
+  ok(by(other, '#e4572e').length === 2 && other.team === null, 'tinting one character never recolours another (materials are per character)');
+  ok(all(t.group).length === nodes0 && !all(t.group).some((x) => x instanceof THREE.PointLight), 'Phase 3-5 invariant: tinting adds no meshes and no lights');
+  ok(mats(t).every((m) => m.blending !== THREE.AdditiveBlending), 'Phase 3-5 invariant: no additive glow material');
+  t.setChampion(true); t.setTeam('red'); ok(t.crown.visible && by(t, '#b5533c').length === 2, 'the champion crown is unaffected by the tint');
+  const noName = createCharacter('#3b82f6', null, null); noName.setTeam('red'); ok(noName.team === 'red' && by(noName, '#b5533c').length === 2, 'a character without a nameplate (my own) is tinted too');
+}
 console.log(fails ? `\n${fails} FAILED` : '\nALL CHARACTER TESTS PASSED'); process.exit(fails ? 1 : 0);
