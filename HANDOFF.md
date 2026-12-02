@@ -1,6 +1,6 @@
-# Blockfire: Handoff Notes (state after Phase 6)
+# Blockfire: Handoff Notes (state after Phase 7)
 
-Written so another dev/AI can continue with only this file and the code. Read sections 1-2 first, 4 for what Phase 4 added, **4b for Phase 6 (champion cosmetics)**, 9 before touching anything.
+Written so another dev/AI can continue with only this file and the code. Read sections 1-2 first, 4 for what Phase 4 added, **4b for Phase 6 (champion cosmetics)**, **4c for Phase 7 (multi-map)**, 9 before touching anything.
 
 ## 1. What the project is
 Web-based 3D third-person **PvP-only** looter shooter. Blocky low-poly characters, detailed procedural weapons, medium-detail arena.
@@ -9,7 +9,7 @@ shared/ is imported by both sides (client reaches it at /shared/...). Server lis
 
 ### Layout
 - server/index.js        Authoritative combat + loot + **match rounds/streaks** + 20 Hz snapshots
-- shared/map.js          Arena data: boxes, ramps (dir 0..3), pads, spawns (8), lootCrates (6)
+- shared/map.js          **Phase 7: `MAPS = { compound, symmetry }`** (boxes, ramps (dir 0..3), pads, spawns, lootCrates per map), `setActiveMap`, `getMap`, `MAP_ORDER`
 - shared/movement.js     Manual-bhop physics (client-predicted; server only sanity-checks movement)
 - shared/combat.js       Ray vs map/players, traceShot, resolveOrigin (shot-origin validation)
 - shared/weapons.js      WEAPONS (5), RARITY, getStats, spread/recoil, loadout, LOOT tables, CONSUMABLES, **MATCH constants, STREAK_LABELS**
@@ -31,7 +31,8 @@ Naming trap: on the **server** `round()` is a number-rounding helper and the mat
 - **Phase 2**: Server-authoritative hitscan (lag-compensated), 3 archetypes (pistol/AR/shotgun), ADS, recoil, tracers, hit markers, damage numbers, kill feed, scoreboard, death cam, procedural audio.
 - **Phase 3 + cleanup**: server-synced loot crates, rarity, hotbar, pickups, point-blank/corner-peek fix, performance cleanup (section 3).
 - **Phase 4**: SMG + marksman rifle, 5-min / 15-kill rounds with podium + full reset, kill-streak banners, rare-weapon chime, top-edge loot compass (section 4).
-- **Phase 6 (this state)**: round-winner cosmetics: the previous round's winner wears a gold crown + `CHAMPION` badge until another player wins a round, a round is a draw, or they leave (section 4b). (Phase 5 is not described in this file; the Phase 3-5 invariants in section 3.4 and the task brief still apply.)
+- **Phase 7 (this state)**: multi-map architecture, map rotation + vote, second arena `symmetry` "Twin Bridges" (section 4c).
+- **Phase 6**: round-winner cosmetics: the previous round's winner wears a gold crown + `CHAMPION` badge until another player wins a round, a round is a draw, or they leave (section 4b). (Phase 5 is not described in this file; the Phase 3-5 invariants in section 3.4 and the task brief still apply.)
 
 ## 3. Phase 3 behaviour that MUST stay intact (unchanged in Phase 4)
 ### 3.1 Point-blank / corner-peek fix
@@ -101,6 +102,24 @@ Purely cosmetic: no combat, loot, movement or balance change.
 - `public/index.html`: `.champ` / `#rchamp` badge CSS (gold pill, `CHAMPION`) and the `#rchamp` span.
 - Not done (brief title mentioned them as examples, task list did not): particle trail / aura / kill-effect tint. Add them inside `character.js` if wanted, but keep the Phase 3-5 rules (no new lights, no additive meshes; reuse FX pools).
 
+## 4c. Phase 7: multi-map architecture + Map 2 "symmetry" (Twin Bridges)
+### Shared
+- **shared/map.js** now exports `MAPS = { compound, symmetry }`, `MAP_ORDER` (rotation), `MAP_LIST` (`[{id,name}]`), `DEFAULT_MAP_ID`, `isMapId`, `getMap(id)` (unknown/undefined -> active map), `setActiveMap(id)`, `getActiveMapId()` and a **live-binding** `MAP` (= active map). Each map is `{ id, name, BOUNDS, boxes, ramps, pads, spawns, lootCrates, corridor, symmetric, theme }`. Builder helpers (`wall/shell/parapet/house/twoStoryHouse/tower`) moved into `kit(box, ramp)`; `compound` data is byte-identical to the old MAP (tests pin 595 boxes / 26 ramps / 14 crates / 8 pads / 20 spawns).
+- **shared/movement.js**: `surfaceHeight(x,z,maxY,mapId?)`, exported `blocked(x,z,y,h,mapId?)`, `stepPlayer(p,inp,dt,mapId?)`. **shared/combat.js**: `rayWorld(o,d,max,mapId?)`, `traceShot(o,d,range,targets,mapId?)`, `resolveOrigin(o,eye,mapId?)`, `getSolids(mapId)`. **Omitting `mapId` = the active map**, so client prediction needs no changes; the server always passes `match.mapId` explicitly. SOLIDS are built lazily per map and cached (`SOLID_CACHE`), i.e. "rebuilt" on first use after a switch, never recomputed twice.
+- Both maps keep the base floor at y = 0 (ground plane in `rayWorld`/`surfaceHeight`). The symmetry "sunken pit" is a 3 m deck ring around a y = 0 hole, not negative floor.
+### Map 2: symmetry (160 x 160 m, BOUNDS 80, mirrored on both axes)
+Authored for the (+x,+z) quadrant only: `box/ramp/pad/spawn/crate` mirror into 4 quadrants (ramp dirs flipped, `#3c6eb5`/`#b5533c` swapped on the z flip, on-axis duplicates dropped). **Blue base = +z, Red base = -z.** Contents: two hangar roofs (y 4.5 on pillars, spawns + cover underneath, 2 front ramps + 1 side ramp each); two catwalks at x = +-32 (y 4.5, low rails with jump-through gaps, mid-bridge ramp at z = 0) joining the roofs; central pit 24 x 24 m with ground lanes at x in [-2.5, 2.5] and 4 jump pads (+-9.6, +-5) that air-strafe you out onto the deck; sniper perches at (+-66, 0) deck 7.5 m with ramps from both ends; **9 loot crates** (5 hot: 2 perches, 2 bridge midpoints, pit; 4 normal: 2 roofs, 2 flank ground); **14 spawns** with `team: 'red'|'blue'` (7 per base) ready for Phase 8 TDM. `symmetric: true` (for the Phase 9 CTF lock). Open test corridor: **x = 50, z in [-20, 20]** (`map.corridor`; compound keeps x = 50, z in [-20, 0]).
+### Server (server/index.js)
+- `match.mapId`; helpers `curMap()`, `makeCrates(id)`, `crateList()`, `mapVotes()`, `nextMapId()`, `voteInfo()`. `crates` is now a `let`, rebuilt when the map changes.
+- **Rotation**: `startRound()` picks `nextMapId()` = most votes cast during the podium; ties and "no votes" fall back to rotation order starting after the current map (compound -> symmetry -> compound ...). On a change: `setActiveMap`, new crate list (no per-crate `crateState` needed), spawns come from the new map. **`roundStart` is emitted BEFORE the per-player `respawn` events** (placePlayer/sendRespawn split) so the client has already switched arenas when it is teleported.
+- Payloads: `roundInfo()` (so `init.round`, `roundStart`, `roundEnd`) gains `mapId, mapName, maps[]`, and while `phase:'ended'` also `mapVotes{id:n}, nextMapId, nextMapName`. `init` has top-level `mapId`. `roundStart` additionally carries `crates[]` (the full current list). New events: client->server `voteMap{id}` (only during the podium, validated with `isMapId`, one vote per player, cleared every `startRound`); server->client `mapVotes{votes,next,nextName}` (broadcast; also when a voter leaves) and `myMapVote(id)` (echo to the voter).
+### Client
+- **public/js/world.js**: `buildWorld(scene, mapId?)` builds the map-independent scenery once (sky, skyline, 3 lights, outer plain) and the arena (ground, boxes, ramps, pads) into one `THREE.Group`. Returns `{ colliders, mapId, setMap(id), update(t), dispose() }`. `setMap` removes the group and **disposes every geometry, material and texture** before building the next; `colliders` is cleared/refilled **in place** so main.js's reference stays valid. The sun shadow frustum is fitted to `BOUNDS + 10` (compound unchanged at 145). Ground tint comes from `map.theme.ground`.
+- **public/js/main.js**: `applyMap(id)` (setActiveMap + world.setMap + `loot.reset()`), called from `init` (before remotes are added) and `roundStart` (+ re-adds `info.crates`). `#rmap` shows the map name under the round number. Podium vote UI (`renderMapVote`, `voteMap`, `mapVoteKey`): buttons in `#mapvote` inside `#roundend`, **keys 1/2 vote while the podium is up** (instead of switching weapons; other slot keys still switch). Votes are optimistic, the server echo wins. `public/js/loot.js`: `Loot.reset()` removes + disposes all crates and floor items.
+- Phase 3-5 invariants held: no new lights, no additive meshes; world test asserts exactly 2 scene lights before and after rebuilds.
+### Tests added (suites 6 + 7; 1 and 2 extended)
+**maps** (pure shared code): registry/active-map binding, compound unchanged, per-map spawns/crates sit on free floor, corridor open, boundary rays, explicit `mapId` vs active map for `rayWorld/traceShot/resolveOrigin/stepPlayer`, symmetry mirror property (boxes, ramps, crates, spawns), a 1 m-grid **walk flood fill** (every spawn and every crate reachable on foot, perches/pit/bridges included) and `stepPlayer` simulations (mid-bridge ramp, pit pad + strafe lands on deck, lane into the pit, perch ramp, roof ramp). **world** (`tests/stubs/three-world` installed as `three`): arena swap, in-place colliders, everything disposed, live resource count flat over 7 extra switches, no extra lights. **server-rounds**: init map info, round 2 auto-rotates to symmetry with its 9 crates and symmetry spawns, `roundStart` before `respawn`, votes (broadcast, echo, tie -> rotation, invalid ids, leaving voter, ignored while live, vote keeps the map, cleared per round), rotation back to compound, late-join init. **hud**: map label, vote buttons/counts/selection, key voting, hidden on live rounds. NOTE: the old server test walked to a compound crate in round 2; it now uses a ground crate from `roundStart.crates`.
+
 ## 5. Protocol (server <-> client)
 Client -> server: join, state(30 Hz), fire{o,d,seed,t,ads}, reload, switch{slot}, interact{k:'crate'|'loot', id}, dropWeapon, unstuck, timeSync(ack), ping. (unchanged)
 Server -> client: init{..., crates[], loot[], **round**}, playerJoined, playerLeft, snapshot(20 Hz), correct, shot, hit, hurt, kill, died, respawn, ammo, reloadStart, weapon{id,w,r}, inv{weapons,slot,keepState?}, vitals{hp,shield}, crateState{id,open}, lootSpawn{...,from}, lootGone{id}, scores, toast, plus **new**:
@@ -111,6 +130,7 @@ Round reset also reuses existing events: one `respawn` per player, `lootGone` pe
 Movement is still client-predicted with speed/bounds sanity checks; only combat, loot and match flow are authoritative.
 
 ## 6. Tuning cheat sheet
+- Maps: add one in shared/map.js (`MAPS`), it joins rotation/voting automatically (MAP_ORDER = key order). Symmetry layout numbers are in `buildSymmetry`; keep crates >= 3 m from edges and re-run `npm test` (walk-connectivity + spawn/crate validity tests).
 - Round length / kill limit / intermission / multi window: shared/weapons.js `MATCH`.
 - Streak thresholds: server `streakTier()`; labels: shared `STREAK_LABELS`; banner CSS: `#streak` in index.html.
 - Weapon stats: shared/weapons.js `WEAPONS` (+ `smgPattern` recoil); spawn odds: `LOOT.weaponWeights` / `rarityWeights`.

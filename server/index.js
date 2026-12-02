@@ -473,6 +473,34 @@ function handleFire(socket, p, d) {
     }
   }
 }
+// ---------------- name filter ----------------
+const BANNED_WORDS = [
+  'nigger', 'nigga', 'nigr', 'negro', 'niga',
+  'jewhater', 'hitler', 'nazi', 'heil', 'holocaust', 'kike', 'kyke',
+  'faggot', 'fag', 'retard', 'tranny', 'spic', 'chink', 'gook',
+  'rape', 'rapist', 'pedo', 'pedophile', 'kys', 'jew', 'hater',
+];
+
+function cleanName(raw, fallbackId) {
+  const cleaned = String(raw ?? '').replace(/[^\w .-]/g, '').trim().slice(0, 16);
+  if (!cleaned) return `Player${fallbackId.slice(0, 3)}`;
+
+  const norm = cleaned
+    .toLowerCase()
+    .replace(/0/g, 'o')
+    .replace(/[1!|]/g, 'i')
+    .replace(/3/g, 'e')
+    .replace(/[4@]/g, 'a')
+    .replace(/[5$]/g, 's')
+    .replace(/7/g, 't')
+    .replace(/8/g, 'b')
+    .replace(/[^a-z]/g, '');
+
+  if (BANNED_WORDS.some((w) => norm.includes(w))) {
+    return `Player${fallbackId.slice(0, 3)}`;
+  }
+  return cleaned;
+}
 
 // ---------------- sockets ----------------
 io.on('connection', (socket) => {
@@ -481,7 +509,8 @@ io.on('connection', (socket) => {
 
   socket.on('join', (data = {}) => {
     if (players.has(socket.id)) return;
-    const name = String(data.name ?? '').replace(/[^\w .-]/g, '').slice(0, 16) || `Player${socket.id.slice(0, 3)}`;
+    const name = cleanName(data.name, socket.id);
+
     const color = /^#[0-9a-fA-F]{6}$/.test(data.color) ? data.color : '#e4572e';
     const p = {
       id: socket.id, name, color, epoch: 0, lastT: now(), history: [],
@@ -533,9 +562,31 @@ io.on('connection', (socket) => {
 
   socket.on('adminCmd', (d) => {
     const p = players.get(socket.id);
-    if (!p || !isLive() || !d || typeof d.cmd !== 'string') return;
-    if (d.cmd.trim().toLowerCase() === 'limpan') {
+    if (!p || !d || typeof d.cmd !== 'string') return;
+    const raw = d.cmd.trim();
+    const lower = raw.toLowerCase();
+
+    if (lower === 'limpan' && isLive()) {
       endRound('admin');
+      return;
+    }
+
+    if (lower.startsWith('kick ')) {
+      const targetName = raw.slice(5).trim().toLowerCase();
+      if (!targetName) return;
+
+      for (const [id, target] of players.entries()) {
+        if (target.name.toLowerCase() === targetName) {
+          const targetSocket = io.sockets.sockets.get(id);
+          if (targetSocket) {
+            targetSocket.emit('toast', 'You were kicked from the server');
+            targetSocket.disconnect(true);
+          }
+          socket.emit('toast', `Kicked ${target.name}`);
+          return;
+        }
+      }
+      socket.emit('toast', `Player "${raw.slice(5).trim()}" not found`);
     }
   });
 

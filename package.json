@@ -1,6 +1,6 @@
 {
   "name": "blockfire",
-  "version": "0.4.0",
+  "version": "0.5.0",
   "description": "Web-based 3D third-person PvP looter shooter (Three.js + Socket.io)",
   "type": "module",
   "main": "server/index.js",
