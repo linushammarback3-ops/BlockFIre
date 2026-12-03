@@ -16,7 +16,7 @@ const ev = (s, name) => s.log.filter((l) => l[0] === name).map((l) => l[1]);
 
 // ---------- static data ----------
 ok(TEAMS.red.color === '#b5533c' && TEAMS.blue.color === '#3c6eb5' && TEAM_IDS.join() === 'red,blue', 'team colours are Red #b5533c / Blue #3c6eb5');
-ok(MODE_LIST.map((m) => m.id).join() === 'ffa,tdm' && MODES.tdm.name === 'Team Deathmatch' && MATCH.tdmKillLimit === 30 && modeKillLimit('tdm') === 30 && modeKillLimit('ffa') === 15, 'modes ffa + tdm, TDM kill limit 30 (FFA 15)');
+ok(MODE_LIST.map((m) => m.id).join() === 'ffa,tdm,gungame' && MODES.tdm.name === 'Team Deathmatch' && MATCH.tdmKillLimit === 30 && modeKillLimit('tdm') === 30 && modeKillLimit('ffa') === 15, 'modes ffa + tdm + gungame, TDM kill limit 30 (FFA 15)');
 ok(MAPS.symmetry.symmetric && MAPS.symmetry.spawns.filter((s) => s.team === 'red').length === 7 && MAPS.symmetry.spawns.filter((s) => s.team === 'blue').length === 7 &&
   MAPS.symmetry.spawns.filter((s) => s.team === 'red').every((s) => s.z < 0) && MAPS.symmetry.spawns.filter((s) => s.team === 'blue').every((s) => s.z > 0), 'symmetry: 7 red spawns (z<0) + 7 blue spawns (z>0)');
 ok(!MAPS.compound.symmetric && MAPS.compound.spawns.every((s) => !s.team), 'compound: not symmetric, spawns carry no team (fallback = farthest from enemies)');
@@ -44,7 +44,7 @@ const isSpawn = (p, list) => list.some((s) => Math.abs(s.x - p.x) < 0.01 && Math
 for (const n of ['A', 'B', 'C', 'D']) await join(n);
 await sleep(60);
 const initD = ev(S.D, 'init')[0];
-ok(initD.round.mode === 'tdm' && initD.round.modeName === 'Team Deathmatch' && initD.round.modes.length === 2 && initD.round.killLimit === 30 && initD.round.timeLimit === 300000, 'init.round carries mode tdm, mode list and the TDM kill limit (30)');
+ok(initD.round.mode === 'tdm' && initD.round.modeName === 'Team Deathmatch' && initD.round.modes.length === 3 && initD.round.killLimit === 30 && initD.round.timeLimit === 300000, 'init.round carries mode tdm, mode list and the TDM kill limit (30)');
 ok(initD.round.teamScores.red === 0 && initD.round.teamScores.blue === 0, 'init.round.teamScores starts 0-0');
 ok(initD.players.length === 4 && initD.players.every((p) => p.team === 'red' || p.team === 'blue'), 'init.players[] each carry team red|blue');
 ok(teamOf('A') !== teamOf('B'), 'the 2nd joiner always lands on the other team than the 1st: ' + teamOf('A') + ' / ' + teamOf('B'));

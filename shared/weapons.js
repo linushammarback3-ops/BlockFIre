@@ -246,14 +246,16 @@ export const MATCH = {
 };
 // Phase 8: game modes + teams. Mode is per round (voted on the podium, like the map). Team colours are the fixed Red / Blue tints the
 // client paints on characters + nameplates in TDM; `team` on shared/map.js spawns uses these ids.
-export const MODES = { ffa: { id: 'ffa', name: 'Free For All' }, tdm: { id: 'tdm', name: 'Team Deathmatch' } };
+export const MODES = { ffa: { id: 'ffa', name: 'Free For All' }, tdm: { id: 'tdm', name: 'Team Deathmatch' }, gungame: { id: 'gungame', name: 'Gun Game' } };
 export const MODE_ORDER = Object.keys(MODES);
 export const MODE_LIST = MODE_ORDER.map((id) => ({ id, name: MODES[id].name }));
 export const DEFAULT_MODE = 'ffa';
 export const isModeId = (id) => typeof id === 'string' && Object.prototype.hasOwnProperty.call(MODES, id);
 export const TEAMS = { red: { id: 'red', name: 'Red', color: '#b5533c' }, blue: { id: 'blue', name: 'Blue', color: '#3c6eb5' } };
 export const TEAM_IDS = Object.keys(TEAMS);
-export const modeKillLimit = (mode) => (mode === 'tdm' ? MATCH.tdmKillLimit : MATCH.killLimit);
+// Gun Game: one kill advances you one rung; clearing the last rung wins the round. Heavy/strong -> weak, ends on the pistol.
+export const GUNGAME_LADDER = ['lmg', 'heavy_ar', 'ar', 'burst_ar', 'drum_gun', 'smg', 'auto_shotgun', 'shotgun', 'double_barrel', 'dmr', 'sniper', 'revolver', 'railgun', 'shock_cannon', 'flintlock', 'pistol'];
+export const modeKillLimit = (mode) => (mode === 'tdm' ? MATCH.tdmKillLimit : mode === 'gungame' ? GUNGAME_LADDER.length : MATCH.killLimit);
 // Kill-streak announcer tiers (server decides, client styles by `tier`).
 export const STREAK_LABELS = { double: 'Double Kill', triple: 'Triple Kill', rampage: 'Rampage', unstoppable: 'Unstoppable' };
 

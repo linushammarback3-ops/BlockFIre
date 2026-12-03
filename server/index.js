@@ -9,7 +9,7 @@ import { traceShot, resolveOrigin } from '../shared/combat.js';
 import {
   getStats, reloadTime, spreadDeg, spreadDir, damageAtRange, startingLoadout, newWeaponInstance, WEAPONS,
   LOOT, CONSUMABLES, rollRarity, rollWeaponId, rollConsumable, MATCH, STREAK_LABELS,
-  MODES, MODE_ORDER, MODE_LIST, DEFAULT_MODE, isModeId, modeKillLimit, TEAMS, TEAM_IDS,
+  MODES, MODE_ORDER, MODE_LIST, DEFAULT_MODE, isModeId, modeKillLimit, TEAMS, TEAM_IDS, GUNGAME_LADDER,
 } from '../shared/weapons.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -45,6 +45,8 @@ const eyeHeight = (c) => (c ? 1.05 : 1.55);
 
 // Phase 8: team helpers. `p.team` is 'red' | 'blue' in TDM and null in FFA. Friendly fire is always off between teammates.
 const tdm = () => match.mode === 'tdm';
+// Gun Game: free-for-all where every kill swaps your gun for the next rung of GUNGAME_LADDER; no looting, crates or drops.
+const gg = () => match.mode === 'gungame';
 const sameTeam = (a, b) => tdm() && !!a.team && a.team === b.team;
 // Spawn candidates for a player: in TDM on a symmetric map (team-tagged spawns) their own base; otherwise (FFA, or `compound`) every spawn.
 function spawnPool(p) {
@@ -149,7 +151,8 @@ function setupTeams() {
 
 function resetLife(p) {
   p.hp = MAX_HP; p.shield = MAX_SHIELD; p.dead = false;
-  p.weapons = startingLoadout(); p.slot = 0; p.heal = null; p.dmgLog = [];
+  p.weapons = gg() ? [newWeaponInstance(GUNGAME_LADDER[Math.min(p.ggTier || 0, GUNGAME_LADDER.length - 1)], 'common'), null, null] : startingLoadout();
+  p.slot = 0; p.heal = null; p.dmgLog = [];
   p.reloadEnd = 0; p.nextFire = 0; p.burst = 0; p.lastShot = 0; p.nextHeal = 0; p.burstLeft = 0; p.volleyEnd = 0;
 }
 // True burst fire: abandoning a volley (switch / reload / pickup / drop) must not skip the volley cooldown.
@@ -267,7 +270,7 @@ function pickupHeal(p, l) {
 }
 
 function useHeal(p) {
-  if (p.dead || !p.heal || !isLive()) return;
+  if (gg() || p.dead || !p.heal || !isLive()) return;
   const t = now();
   if (t < (p.nextHeal || 0)) return;
   if (!tryConsume(p, p.heal.type)) { io.to(p.id).emit('toast', 'already full'); return; }
@@ -296,7 +299,7 @@ function pickupWeapon(p, l) {
 
 function dropCurrent(p) {
   const w = curW(p);
-  if (p.dead || !w || !isLive()) return;
+  if (gg() || p.dead || !w || !isLive()) return;
   cancelBurst(p);
   p.weapons[p.slot] = null; p.reloadEnd = 0; p.burst = 0;
   const next = p.weapons.findIndex((x) => x);
@@ -306,7 +309,7 @@ function dropCurrent(p) {
 }
 
 function interact(p, d) {
-  if (p.dead || !d || !isLive()) return;
+  if (gg() || p.dead || !d || !isLive()) return;
   const s = p.state;
   if (d.k === 'crate') {
     const c = crates[d.id | 0];
@@ -322,7 +325,7 @@ function interact(p, d) {
 function lootTick(t) {
   for (const c of crates) if (c.open && t >= c.respawnAt) { c.open = false; io.emit('crateState', { id: c.id, open: false }); }
   for (const l of [...loot.values()]) if (t >= l.expires) removeLoot(l);
-  if (!isLive()) return;
+  if (!isLive() || gg()) return;                                          // Gun Game: no crates / pickups
   for (const p of players.values()) {
     if (p.dead) continue;
     for (const c of crates) if (!c.open && dist2(p, c) < WALK_OPEN && Math.abs(p.state.y - c.y) < 2.2) openCrate(c, p);
@@ -366,7 +369,7 @@ function startRound() {
   for (const c of crates) { if (c.open) io.emit('crateState', { id: c.id, open: false }); c.open = false; c.respawnAt = 0; }   // every crate closed + full again
   setupTeams();                                                          // Phase 8 (needs last round's kills for the snake draft: before the reset below)
   for (const p of players.values()) {
-    p.kills = 0; p.deaths = 0; p.streak = 0; p.multi = 0; p.lastKillAt = 0; p.lastCombat = 0; p.mapVote = null; p.modeVote = null;
+    p.kills = 0; p.ggTier = 0; p.deaths = 0; p.streak = 0; p.multi = 0; p.lastKillAt = 0; p.lastCombat = 0; p.mapVote = null; p.modeVote = null;
     resetLife(p);                                                        // starter loadout, full HP/shield, dead = false
   }
   if (!tdm()) {
@@ -447,7 +450,7 @@ function eliminate(killer, victim, weaponId, head) {
   }
   if (assist) {
     const ap = players.get(assist.id);
-    if (ap) { ap.kills++; if (tdm() && ap.team && ap.team !== victim.team) match.teamScore[ap.team]++; }
+    if (ap && !gg()) { ap.kills++; if (tdm() && ap.team && ap.team !== victim.team) match.teamScore[ap.team]++; }
   }
   const assists = [...totals.values()]
     .filter((a) => a.dmg > 0 && !(assist && a.id === assist.id))
@@ -459,6 +462,18 @@ function eliminate(killer, victim, weaponId, head) {
     killer.multi = tk - (killer.lastKillAt || 0) <= MATCH.multiWindowMs ? (killer.multi || 0) + 1 : 1;
     killer.lastKillAt = tk;
     if (tdm() && killer.team && killer.team !== victim.team) match.teamScore[killer.team]++;     // Phase 8: team score = sum of team kills
+    if (gg()) {                                                                                  // Gun Game: one kill = one rung up the ladder
+      killer.ggTier = (killer.ggTier || 0) + 1;
+      if (killer.ggTier < GUNGAME_LADDER.length && !killer.dead) {
+        killer.weapons = [newWeaponInstance(GUNGAME_LADDER[killer.ggTier], 'common'), null, null];
+        killer.slot = 0; killer.reloadEnd = 0; killer.burst = 0; cancelBurst(killer);
+        sendInventory(killer);
+        io.to(killer.id).emit('toast', `Tier ${killer.ggTier + 1}/${GUNGAME_LADDER.length}: ${WEAPONS[GUNGAME_LADDER[killer.ggTier]].name}`);
+      }
+    }
+  } else if (gg()) {                                                                             // suicide / fall: drop a rung (kills mirrors tier so the HUD + ranking stay in sync)
+    victim.ggTier = Math.max(0, (victim.ggTier || 0) - 1);
+    victim.kills = victim.ggTier;
   }
   victim.streak = 0; victim.multi = 0;
   victim.respawnAt = now() + RESPAWN_MS;
@@ -466,12 +481,12 @@ function eliminate(killer, victim, weaponId, head) {
   const st = victim.state;
   st.y = surfaceHeight(st.x, st.z, st.y + 0.5, match.mapId);
   st.vx = st.vy = st.vz = 0;
-  victim.weapons.forEach((w) => { if (w && !(w.id === 'pistol' && w.rarity === 'common')) dropAt(victim, w, DROP_TTL_MS); });
-  if (victim.heal) {
+  if (!gg()) victim.weapons.forEach((w) => { if (w && !(w.id === 'pistol' && w.rarity === 'common')) dropAt(victim, w, DROP_TTL_MS); });
+  if (victim.heal && !gg()) {
     for (let i = 0; i < victim.heal.n; i++) dropItem(victim, { kind: 'item', type: victim.heal.type }, DROP_TTL_MS);
     victim.heal = null;
   }
-  if (Math.random() < 0.35) spawnLoot({ kind: 'item', type: Math.random() < 0.5 ? 'shield25' : 'medkit' }, st.x, st.y, st.z, DROP_TTL_MS, null);
+  if (!gg() && Math.random() < 0.35) spawnLoot({ kind: 'item', type: Math.random() < 0.5 ? 'shield25' : 'medkit' }, st.x, st.y, st.z, DROP_TTL_MS, null);
   victim.weapons = [null, null, null];
   io.emit('kill', { killer: killer.id, victim: victim.id, kname: killer.name, vname: victim.name, w: weaponId, head, assist, assists, kteam: killer.team, vteam: victim.team });
   io.to(victim.id).emit('died', { by: killer.id, byName: killer.name, w: weaponId, respawnIn: RESPAWN_MS, x: st.x, y: st.y, z: st.z });
@@ -480,7 +495,7 @@ function eliminate(killer, victim, weaponId, head) {
   if (killer !== victim) {
     const tier = streakTier(killer);
     if (tier) io.emit('streak', { id: killer.id, name: killer.name, tier, label: STREAK_LABELS[tier], streak: killer.streak, multi: killer.multi });
-    if (tdm() ? TEAM_IDS.some((t) => match.teamScore[t] >= MATCH.tdmKillLimit) : killer.kills >= MATCH.killLimit) endRound('kills');
+    if (tdm() ? TEAM_IDS.some((t) => match.teamScore[t] >= MATCH.tdmKillLimit) : gg() ? killer.ggTier >= GUNGAME_LADDER.length : killer.kills >= MATCH.killLimit) endRound('kills');
   }
 }
 

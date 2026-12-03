@@ -70,6 +70,7 @@ const roundLive = () => round.phase === 'live';
 const teamById = new Map();                           // socket id -> 'red' | 'blue' (null / absent in FFA); fed by init, playerJoined and every `scores` row
 let teamScores = { red: 0, blue: 0 };                 // team kills this round (server-authoritative: roundInfo.teamScores + `teamScores` event)
 const isTdm = () => round.mode === 'tdm';
+const isGg = () => round.mode === 'gungame';
 const myTeam = () => (isTdm() ? (teamById.get(myId) ?? null) : null);
 const isTeammate = (id) => { const t = myTeam(); return !!t && teamById.get(id) === t; };   // friendly fire is off: teammates are never targets
 // ---- end Phase 8 team helpers ----
@@ -491,7 +492,7 @@ let promptTarget = null;
 function interact() { if (promptTarget) socket.emit('interact', { k: promptTarget.k, id: promptTarget.id }); }
 function updatePrompt() {
   const el = $('prompt');
-  promptTarget = (dead || !roundLive()) ? null : loot.nearest(me.x, me.y, me.z);
+  promptTarget = (dead || !roundLive() || isGg()) ? null : loot.nearest(me.x, me.y, me.z);
   if (!promptTarget) { el.style.display = 'none'; return; }
   let html;
   if (promptTarget.k === 'crate') html = '<b>E</b> Open loot crate';
@@ -782,7 +783,7 @@ function applyRound(info) {
   round = { ...round, ...info };
   if (info.teamScores) teamScores = info.teamScores;                   // Phase 8: every roundInfo carries the team scores
   $('rnum').textContent = `Round ${round.n}`;
-  $('rmap').textContent = [round.mapName, isTdm() ? (round.modeName || 'Team Deathmatch') : ''].filter(Boolean).join(' · ');
+  $('rmap').textContent = [round.mapName, isTdm() ? (round.modeName || 'Team Deathmatch') : isGg() ? (round.modeName || 'Gun Game') : ''].filter(Boolean).join(' · ');
   lastSec = -1;
   updateLeader();
   if (round.phase === 'ended' && round.result) showRoundEnd(round); else { $('roundend').style.display = 'none'; renderMapVote(round); }
@@ -802,6 +803,13 @@ function updateLeader() {
   el.textContent = '';
   if (isTdm()) { updateTeamHud(); return; }
   $('rteams').style.display = 'none';
+  if (isGg()) {                                                    // Gun Game: show ladder progress (kills + 1, capped at the last rung)
+    const tier = (s) => Math.min((s?.kills || 0) + 1, round.killLimit), mine = scores.find((s) => s.id === myId);
+    const b = document.createElement('b'); b.textContent = top ? (top.id === myId ? 'You' : top.name) : 'You';
+    el.append('★ ', b, ` Tier ${tier(top)}/${round.killLimit}`);
+    if (mine && top && top.id !== myId) el.append(` · You Tier ${tier(mine)}/${round.killLimit}`);
+    return;
+  }
   if (!top || top.kills === 0) { el.textContent = `First to ${round.killLimit} kills`; return; }
   const b = document.createElement('b'); b.textContent = top.id === myId ? 'You' : top.name;
   el.append('★ ', b, ` ${top.kills} / ${round.killLimit}`);
