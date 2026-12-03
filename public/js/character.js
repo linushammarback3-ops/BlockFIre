@@ -53,7 +53,7 @@ function buildCrown() {
 
 // Enemy sniper scope glint: a small soft white-cyan flare drawn on a canvas radial gradient. The texture + material are shared by every
 // character and created lazily on the first glint; each character gets its own cheap Sprite the first time it needs one. Plain alpha
-// blending, no depth write, no lights: it obeys the Phase 3-5 performance rules.
+// blending, no depth write, no lights, unfogged, and scaled with viewer distance so it keeps a minimum apparent size at 50-300 m: it obeys the Phase 3-5 performance rules.
 let glintMat = null;
 function glintMaterial() {
   if (!glintMat) {
@@ -62,11 +62,12 @@ function glintMaterial() {
     const g = cv.getContext('2d');
     const gr = g.createRadialGradient(32, 32, 0, 32, 32, 32);
     gr.addColorStop(0, 'rgba(255,255,255,1)');
-    gr.addColorStop(0.18, 'rgba(225,248,255,0.95)');
-    gr.addColorStop(0.5, 'rgba(150,225,255,0.35)');
+    gr.addColorStop(0.12, 'rgba(255,255,255,1)');                // tighter, brighter hot core
+    gr.addColorStop(0.3, 'rgba(225,248,255,0.8)');
+    gr.addColorStop(0.55, 'rgba(150,225,255,0.3)');
     gr.addColorStop(1, 'rgba(150,225,255,0)');
     g.fillStyle = gr; g.fillRect(0, 0, 64, 64);
-    glintMat = new THREE.SpriteMaterial({ map: new THREE.CanvasTexture(cv), transparent: true, depthWrite: false });
+    glintMat = new THREE.SpriteMaterial({ map: new THREE.CanvasTexture(cv), transparent: true, depthWrite: false, fog: false });   // fog: false -> distance fog never dims the glint
   }
   return glintMat;
 }
@@ -196,7 +197,7 @@ export function createCharacter(colorHex, name = null, fx = null) {
       return cur ? cur.muzzle.getWorldPosition(out) : out.set(root.position.x, root.position.y + 1.4, root.position.z);
     },
     // s: { x,y,z,yaw,pitch,speed,grounded,crouch }
-    update(s, dt) {
+    update(s, dt, camDist = 0) {   // camDist (optional): distance from the viewer's camera, used to keep the scope glint visible at range
       root.position.set(s.x, s.y, s.z);
       root.rotation.y = s.yaw;
       const k = 1 - Math.exp(-14 * dt);
@@ -227,7 +228,7 @@ export function createCharacter(colorHex, name = null, fx = null) {
         crown.rotation.y = crownT * 1.1;
         crown.position.y = 0.55 + Math.sin(crownT * 2.2) * 0.012;
       }
-      if (glint && glint.visible) { glintT += dt; glint.scale.setScalar(0.5 + Math.sin(glintT * 9) * 0.08); }   // gentle twinkle (transform only)
+      if (glint && glint.visible) { glintT += dt; glint.scale.setScalar(Math.max(0.55, camDist * 0.022) * (1 + Math.sin(glintT * 9) * 0.14)); }   // gentle twinkle; world size grows with viewer distance (~constant angular size)
       if (cur) cur.update(dt);
     },
   };

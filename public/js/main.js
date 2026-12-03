@@ -2,7 +2,7 @@ import * as THREE from 'three';
 import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
 import { C, createPlayerState, stepPlayer } from '/shared/movement.js';
 import { traceShot, resolveOrigin } from '/shared/combat.js';
-import { getStats, reloadTime, spreadDeg, spreadDir, recoilKick, RARITY, ADS, CONSUMABLES, tracerColor, MATCH, TEAMS } from '/shared/weapons.js';
+import { getStats, reloadTime, spreadDeg, spreadDir, recoilKick, RARITY, ADS, CONSUMABLES, tracerColor, MATCH, TEAMS, WEAPONS } from '/shared/weapons.js';
 import { buildWorld } from './world.js';
 import { setActiveMap, DEFAULT_MAP_ID } from '/shared/map.js';
 import { createCharacter } from './character.js';
@@ -229,7 +229,9 @@ function addRemote(p) {
   char.setChampion(!!p.champ);
   char.setTeam(isTdm() ? (teamById.get(p.id) ?? null) : null);
   scene.add(char.group);
-  remotes.set(p.id, { char, cur: { ...p }, target: { ...p }, w: p.w, r: p.r || 'common', dead: !!p.dead, name: p.name });
+  const rem = { char, cur: { ...p }, target: { ...p }, w: p.w, r: p.r || 'common', dead: !!p.dead, name: p.name, ads: !!p.ads };
+  remotes.set(p.id, rem);
+  syncGlint(rem);                                                    // late joiners see an already-scoped player's glint immediately
   $('count').textContent = remotes.size + 1;
 }
 
@@ -292,8 +294,8 @@ socket.on('snapshot', ({ players, champion }) => {
     syncGlint(r);
   }
 });
-// Enemy sniper scope glint: only while a living remote player is aiming down sights with the sniper.
-function syncGlint(r) { r.char.setGlint(!r.dead && r.w === 'sniper' && !!r.ads); }
+// Enemy scope glint: while a living remote player is aiming down sights with any scoped weapon (sniper, dmr, heavy_ar...).
+function syncGlint(r) { r.char.setGlint(!r.dead && !!WEAPONS[r.w]?.scope && !!r.ads); }
 function teleportTo(x, y, z, e) {
   Object.assign(me, createPlayerState(x, y, z));
   prev = { x, y, z };
@@ -1070,7 +1072,7 @@ function frame(now) {
       c.yaw = angleLerp(c.yaw, t.yaw, k);
       c.pitch += (t.pitch - c.pitch) * k;
       c.crouch = t.crouch;
-      r.char.update({ x: c.x, y: c.y, z: c.z, yaw: c.yaw, pitch: c.pitch, speed: Math.hypot(t.vx, t.vz), grounded: t.grounded, crouch: t.crouch }, dt);
+      r.char.update({ x: c.x, y: c.y, z: c.z, yaw: c.yaw, pitch: c.pitch, speed: Math.hypot(t.vx, t.vz), grounded: t.grounded, crouch: t.crouch }, dt, Math.hypot(c.x - camera.position.x, c.y - camera.position.y, c.z - camera.position.z));   // viewer distance keeps the scope glint visible at range
     }
     fx.update(dt, clock);
     updateWorld(clock); loot.update(dt, clock); updatePrompt();
