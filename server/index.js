@@ -30,7 +30,7 @@ const TICK_RATE = 20;             // snapshots per second
 // Generous movement sanity limits. Impulses (flintlock self-knockback 18 m/s, railgun target knockback 22 m/s + 7 up) stay far below these,
 // so they never trigger a `correct` rubberband.
 const MAX_H_SPEED = 150;
-const MAX_UP_SPEED = 30;
+const MAX_UP_SPEED = 45;       // headroom for fast ramp launches (shared/movement.js crest launch)
 const MAX_HP = 100, MAX_SHIELD = 50;
 const RESPAWN_MS = 3000;
 const HISTORY_MS = 1000;          // position history kept for lag compensation
