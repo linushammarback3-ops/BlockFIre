@@ -122,8 +122,13 @@
   #streak .double { color: #ffd166; } #streak .triple { color: #ff9f1c; } #streak .rampage { color: #ff4d3d; } #streak .unstoppable { color: #d946ef; }
   @keyframes streakin { 0% { opacity: 0; transform: scale(1.9); } 12% { opacity: 1; transform: scale(1); } 78% { opacity: 1; } 100% { opacity: 0; transform: translateY(-14px); } }
 
-  /* sniper scope overlay: black mask with a circular lens + fine reticle. Shown only while scoped in with a scope weapon. */
-  #scope { position: absolute; inset: 0; display: none; background: radial-gradient(circle at 50% 50%, transparent 0, transparent 33vmin, rgba(0, 0, 0, .55) 33.2vmin, #000 34vmin); }
+  /* Optic overlay, shown only while scoped in. main.js sets #scope's class to the weapon's optic: .sniper | .dmr | .holo.
+     Each variant shows only its own children (.s = sniper, .d = dmr, .h = holo). */
+  #scope { position: absolute; inset: 0; display: none; pointer-events: none; }
+  #scope .s, #scope .d, #scope .h { display: none; }
+  #scope.sniper .s, #scope.dmr .d, #scope.holo .h { display: block; }
+  /* .sniper: full black mask, 33vmin circular lens + fine mil-dot reticle */
+  #scope.sniper { background: radial-gradient(circle at 50% 50%, transparent 0, transparent 33vmin, rgba(0, 0, 0, .55) 33.2vmin, #000 34vmin); }
   #scope .ring { position: absolute; left: 50%; top: 50%; width: 66.6vmin; height: 66.6vmin; margin: -33.3vmin 0 0 -33.3vmin; border-radius: 50%; box-shadow: inset 0 0 30px 6px rgba(0, 0, 0, .55); }
   #scope i { position: absolute; background: #000; box-shadow: 0 0 0 .5px rgba(255, 255, 255, .35); }
   #scope .hl { left: 50%; top: 50%; width: 66vmin; height: 1px; margin: 0 0 0 -33vmin; }
@@ -134,6 +139,28 @@
   #scope .th { left: 50%; top: 50%; width: 66vmin; height: 9px; margin: -4px 0 0 -33vmin; background: repeating-linear-gradient(90deg, #000 0 1px, transparent 1px 3vmin); box-shadow: none; opacity: .75; }
   #scope .tv { left: 50%; top: 50%; width: 9px; height: 66vmin; margin: -33vmin 0 0 -4px; background: repeating-linear-gradient(0deg, #000 0 1px, transparent 1px 3vmin); box-shadow: none; opacity: .75; }
   #scope .dot { left: 50%; top: 50%; width: 3px; height: 3px; margin: -1.5px 0 0 -1.5px; background: #ff2a2a; box-shadow: none; border-radius: 50%; }
+  /* .dmr: 4x marksman scope. Wider 40vmin clear lens with a soft vignette edge + crisp chevron / BDC stadia reticle */
+  #scope.dmr { background: radial-gradient(circle at 50% 50%, transparent 0, transparent 38.5vmin, rgba(0, 0, 0, .35) 40vmin, rgba(0, 0, 0, .8) 42vmin, #000 44vmin); }
+  #scope .dlens { position: absolute; left: 50%; top: 50%; width: 80vmin; height: 80vmin; margin: -40vmin 0 0 -40vmin; border-radius: 50%; box-shadow: inset 0 0 5vmin 1vmin rgba(0, 0, 0, .5); }
+  #scope .dl { position: absolute; background: #000; box-shadow: 0 0 0 .5px rgba(255, 255, 255, .3); }
+  #scope .dl-h { left: 50%; top: 50%; width: 72vmin; height: 1px; margin: 0 0 0 -36vmin; }
+  #scope .dl-v { left: 50%; top: 50%; width: 1px; height: 72vmin; margin: -36vmin 0 0 0; }
+  #scope .dpost-l, #scope .dpost-r { top: 50%; height: 2.4px; width: 18vmin; margin-top: -1.2px; } #scope .dpost-l { left: 50%; margin-left: -36vmin; } #scope .dpost-r { left: 50%; margin-left: 18vmin; }
+  #scope .dpost-t { left: 50%; top: 50%; width: 2.4px; height: 14vmin; margin: -36vmin 0 0 -1.2px; }
+  #scope .chev { position: absolute; left: 50%; top: 50%; box-sizing: border-box; border-style: solid; border-color: #000 transparent transparent #000; border-width: 2px 0 0 2px; transform: rotate(45deg); background: none; box-shadow: none; }
+  #scope .c1 { width: 3vmin; height: 3vmin; margin: 2.2vmin 0 0 -1.5vmin; }
+  #scope .c2 { width: 4.4vmin; height: 4.4vmin; margin: 7.4vmin 0 0 -2.2vmin; }
+  #scope .c3 { width: 5.8vmin; height: 5.8vmin; margin: 13.4vmin 0 0 -2.9vmin; }
+  #scope .dtick { left: 50%; top: 50%; width: 5vmin; height: 1.5px; margin-left: -2.5vmin; } #scope .dt1 { margin-top: 12vmin; } #scope .dt2 { margin-top: 19vmin; }
+  #scope .ddot { position: absolute; left: 50%; top: 50%; width: 3px; height: 3px; margin: -1.5px 0 0 -1.5px; background: #ff2a2a; border-radius: 50%; }
+  /* .holo: open EOTech-style holographic sight. No blackout: only a dark rounded-rectangle housing around the centre with a glowing
+     red ring + dot, so peripheral vision stays fully visible. */
+  #scope .hframe { position: absolute; left: 50%; top: 50%; box-sizing: border-box; width: 62vmin; height: 44vmin; margin: -22vmin 0 0 -31vmin; border: solid rgba(9, 11, 14, .94); border-width: 8vmin 10vmin; border-radius: 7vmin; box-shadow: inset 0 0 0 1px rgba(255, 255, 255, .14), 0 0 0 1px rgba(0, 0, 0, .6); }
+  #scope .hring { position: absolute; left: 50%; top: 50%; box-sizing: border-box; width: 20vmin; height: 20vmin; margin: -10vmin 0 0 -10vmin; border: 2px solid #ff2a2a; border-radius: 50%; box-shadow: 0 0 6px 1px rgba(255, 42, 42, .75), inset 0 0 6px 1px rgba(255, 42, 42, .55); }
+  #scope .htick { position: absolute; background: #ff2a2a; box-shadow: 0 0 5px rgba(255, 42, 42, .9); }
+  #scope .ht-t, #scope .ht-b { left: 50%; width: 2px; height: 2.2vmin; margin-left: -1px; } #scope .ht-t { top: 50%; margin-top: -12.2vmin; } #scope .ht-b { top: 50%; margin-top: 10vmin; }
+  #scope .ht-l, #scope .ht-r { top: 50%; height: 2px; width: 2.2vmin; margin-top: -1px; } #scope .ht-l { left: 50%; margin-left: -12.2vmin; } #scope .ht-r { left: 50%; margin-left: 10vmin; }
+  #scope .hdot { position: absolute; left: 50%; top: 50%; width: 5px; height: 5px; margin: -2.5px 0 0 -2.5px; background: #ff2a2a; border-radius: 50%; box-shadow: 0 0 8px 2px rgba(255, 42, 42, .9); }
 
   /* end-of-round winner / podium overlay */
   #roundend { position: absolute; inset: 0; display: none; place-items: center; background: rgba(8, 10, 14, .72); }
@@ -205,7 +232,7 @@
       <b>Space</b> or <b>Scroll Wheel</b> jump (one press per hop, no auto-bhop)<br>
       <b>1 / 2 / 3</b> or <b>Wheel Up</b> swap weapon · <b>E</b> open crate / pick up · <b>G</b> drop weapon · <b>Tab</b> scoreboard<br>
       Walk over a crate to open it. Shield cells, medkits and ammo are picked up automatically.<br>
-      Rounds: <b>5 min</b> or first to <b>15 kills</b> (Free For All) / first team to <b>30 team kills</b> (Team Deathmatch: <b>Red</b> vs <b>Blue</b>, no friendly fire) / <b>Gun Game</b> (free-for-all: every kill upgrades your weapon, first to advance through all <b>16 weapons</b> wins; no looting). Vote the next map + mode on the podium with <b>1-5</b>. Top-edge compass shows closed crates (cyan = normal, gold = hot). Hold <b>RMB</b> with the marksman rifle to scope.<br>
+      Rounds: <b>5 min</b> or first to <b>15 kills</b> (Free For All) / first team to <b>30 team kills</b> (Team Deathmatch: <b>Red</b> vs <b>Blue</b>, no friendly fire) / <b>Gun Game</b> (free-for-all: every kill upgrades your weapon, first to advance through all <b>16 weapons</b> wins; no looting). Vote the next map + mode on the podium with <b>1-5</b>. Top-edge compass shows closed crates (cyan = normal, gold = hot). Hold <b>RMB</b> to aim; scoped weapons (Marksman Rifle, Scout DMR, Heavy Rifle) look through their optic.<br>
       <b>Shift/C</b> crouch · <b>K / Backspace</b> unstuck · <b>Esc</b> free mouse<br>
       Bhop: press jump just <i>before</i> you land (~0.1 s window), air-strafe with A/D + mouse to build speed.
     </div>
@@ -219,7 +246,7 @@
   <div id="cross"><i class="h" id="cl"></i><i class="h" id="cr"></i><i class="v" id="ct"></i><i class="v" id="cb"></i><i class="dot"></i></div>
   <div id="hitm"><i></i><i></i><i></i><i></i></div>
   <div id="reload">Reloading<div><i id="reloadfill"></i></div></div>
-  <div id="scope"><div class="ring"></div><i class="th"></i><i class="tv"></i><i class="hl"></i><i class="vl"></i><i class="post pl"></i><i class="post pr"></i><i class="post pt"></i><i class="post pb"></i><i class="dot"></i></div>
+  <div id="scope"><div class="s ring"></div><i class="s th"></i><i class="s tv"></i><i class="s hl"></i><i class="s vl"></i><i class="s post pl"></i><i class="s post pr"></i><i class="s post pt"></i><i class="s post pb"></i><i class="s dot"></i><div class="d dlens"></div><i class="d dl dl-h"></i><i class="d dl dl-v"></i><i class="d dl dpost-l"></i><i class="d dl dpost-r"></i><i class="d dl dpost-t"></i><i class="d chev c1"></i><i class="d chev c2"></i><i class="d chev c3"></i><i class="d dl dtick dt1"></i><i class="d dl dtick dt2"></i><i class="d ddot"></i><div class="h hframe"></div><div class="h hring"></div><i class="h htick ht-t"></i><i class="h htick ht-b"></i><i class="h htick ht-l"></i><i class="h htick ht-r"></i><i class="h hdot"></i></div>
   <div id="top">
     <div id="roundhud"><div id="rnum">Round 1</div><div id="rmap"></div><div id="rtime">5:00</div><div id="rteams"><span class="tm red" id="rredbox">RED<b id="rredn">0</b></span><span class="tm blue" id="rbluebox"><b id="rbluen">0</b>BLUE</span></div><div id="rlead">No kills yet</div></div>
     <canvas id="compass"></canvas>

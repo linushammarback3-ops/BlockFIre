@@ -76,10 +76,10 @@ export const WEAPONS = {
     burstReset: 0.25, tracer: '#9be7ff', adsFov: 62,
   },
   // Marksman / sniper rifle: body shot = 56.5 (3 to kill), Common headshot = 56.5 x 2.5 = 141 (just short of 150 EHP), but Rare+ headshots are 151+ -> upgraded snipers one-tap headshots.
-  //  Slow bolt cycle, almost no damage falloff, deep scope zoom on RMB (scope: true -> client shows the scope reticle overlay
+  //  Slow bolt cycle, almost no damage falloff, deep scope zoom on RMB (scope: 'sniper' -> client shows the full scope overlay
   //  and moves the camera to the eye). Hipfire / moving shots are very inaccurate, scoped + still is near pin-point.
   sniper: {
-    id: 'sniper', name: 'Marksman Rifle', auto: false, pellets: 1, scope: true,
+    id: 'sniper', name: 'Marksman Rifle', auto: false, pellets: 1, scope: 'sniper',
     damage: 56.5, headMult: 2.5, cooldown: 1.3, mag: 5, reserve: 20, reload: 2.6, draw: 0.7,
     spread: { base: 0.25, move: 3.5, air: 5.0, perShot: 0, burstMax: 0 },
     falloff: { start: 80, end: 220, min: 0.85 }, range: 400,
@@ -87,14 +87,14 @@ export const WEAPONS = {
     burstReset: 1.0, tracer: '#a8f0ff', pump: true, adsFov: 22,
   },
   // Balance pass 2 ------------------------------------------------------------------------------------------
-  // Heavy Rifle: slow (~250 RPM) full-auto precision rifle, 34 dmg, tight first shots, strong range. Uses the red-dot / standard ADS zoom (no scope overlay).
+  // Heavy Rifle: slow (~250 RPM) full-auto precision rifle, 34 dmg, tight first shots, strong range. Holographic sight (scope: 'holo' -> open red-ring frame overlay, camera at the eye, 46 deg ADS).
   heavy_ar: {
     id: 'heavy_ar', name: 'Heavy Rifle', auto: true, pellets: 1,
     damage: 26, headMult: 2.0, cooldown: 0.26, mag: 20, reserve: 80, reload: 2.2, draw: 0.45,
     spread: { base: 0.25, move: 2.2, air: 3.5, perShot: 0.28, burstMax: 2.5 },
     falloff: { start: 45, end: 130, min: 0.75 }, range: 320,
     recoil: { pattern: heavyPattern, decay: 5 },
-    burstReset: 0.4, tracer: '#ffd9a0', adsFov: 46,
+    burstReset: 0.4, tracer: '#ffd9a0', adsFov: 46, scope: 'holo',
   },
   // Flint-Knock Pistol (gimmick): one huge shot, then you are launched backwards by `selfKnockback` m/s along -aim (rocket-jump tech).
   flintlock: {
@@ -172,10 +172,10 @@ export const WEAPONS = {
     recoil: { pattern: drumPattern, decay: 6 },
     burstReset: 0.3, tracer: '#ff9ff3', adsFov: 58,
   },
-  // Scout DMR: semi-auto marksman rifle (no scope overlay, 38 deg ADS zoom). Strong long-range damage (38, 4 body shots / 2 headshots),
+  // Scout DMR: semi-auto marksman rifle (scope: 'dmr' -> 4x marksman scope overlay, 38 deg ADS zoom). Strong long-range damage (38, 4 body shots / 2 headshots),
   //  but hipfire blooms fast and is inaccurate: shoot it aimed.
   dmr: {
-    id: 'dmr', name: 'Scout DMR', auto: false, pellets: 1, scope: false,
+    id: 'dmr', name: 'Scout DMR', auto: false, pellets: 1, scope: 'dmr',
     damage: 38, headMult: 2.0, cooldown: 0.34, mag: 10, reserve: 40, reload: 2.2, draw: 0.5,
     spread: { base: 0.3, move: 4.2, air: 5.5, perShot: 1.1, burstMax: 3.0 },
     falloff: { start: 70, end: 200, min: 0.9 }, range: 380,

@@ -78,7 +78,7 @@ const isTeammate = (id) => { const t = myTeam(); return !!t && teamById.get(id) 
 // ---------- Input & Settings ----------
 let jumpQueued = false, mouseHeld = false, fireQueuedAt = -1e9;
 let adsHeld = false, adsK = 0, sprintK = 0, lastInp = { fwd: 0, sprint: false };
-let scopeK = 0, scopeShown = false;
+let scopeK = 0, scopeShown = false, scopeType = null;   // scopeType: 'sniper' | 'dmr' | 'holo' | null (equipped weapon's optic)
 const locked = () => TEST_MODE || document.pointerLockElement === renderer.domElement;
 
 const ui = initSettingsUI({
@@ -288,8 +288,12 @@ socket.on('snapshot', ({ players, champion }) => {
     r.target = p;
     if (p.w !== r.w || p.r !== r.r) { r.w = p.w; r.r = p.r; r.char.setWeapon(p.w, p.r || 'common', 0.3); }
     if (!!p.dead !== r.dead) { r.dead = !!p.dead; r.char.setDead(r.dead); if (!r.dead) Object.assign(r.cur, p); }
+    r.ads = !!p.ads;
+    syncGlint(r);
   }
 });
+// Enemy sniper scope glint: only while a living remote player is aiming down sights with the sniper.
+function syncGlint(r) { r.char.setGlint(!r.dead && r.w === 'sniper' && !!r.ads); }
 function teleportTo(x, y, z, e) {
   Object.assign(me, createPlayerState(x, y, z));
   prev = { x, y, z };
@@ -333,7 +337,7 @@ socket.on('reloadStart', ({ id }) => {
   const r = remotes.get(id); if (!r) return;
   r.char.reload(reloadTime(getStats(r.w || 'pistol'), 0));
 });
-socket.on('weapon', ({ id, w, r: rar }) => { const r = remotes.get(id); if (r && (r.w !== w || r.r !== rar)) { r.w = w; r.r = rar; r.char.setWeapon(w, rar || 'common', 0.3); } });
+socket.on('weapon', ({ id, w, r: rar }) => { const r = remotes.get(id); if (r && (r.w !== w || r.r !== rar)) { r.w = w; r.r = rar; r.char.setWeapon(w, rar || 'common', 0.3); syncGlint(r); } });
 
 socket.on('hit', ({ id, dmg, head, kill }) => {
   const r = remotes.get(id);
@@ -460,7 +464,7 @@ socket.on('streak', ({ id, name, tier, label, streak }) => {
 function sendState() {
   socket.volatile.emit('state', {
     x: me.x, y: me.y, z: me.z, vx: me.vx, vy: me.vy, vz: me.vz,
-    yaw: yaw + rc.y, pitch: Math.max(-1.35, Math.min(1.35, pitch + rc.p)), crouch: me.crouch, grounded: me.grounded, e: epoch,
+    yaw: yaw + rc.y, pitch: Math.max(-1.35, Math.min(1.35, pitch + rc.p)), crouch: me.crouch, grounded: me.grounded, ads: adsK > 0.6, e: epoch,
   });
 }
 
@@ -922,10 +926,11 @@ socket.on('mapVotes', ({ votes, next, nextName, modeVotes, nextMode, nextModeNam
   if (round.phase === 'ended') renderMapVote(round);
 });
 socket.on('myMapVote', (id) => { myMapVote = id; if (round.phase === 'ended') renderMapVote(round); });
-function updateScopeOverlay() {
+function updateScopeOverlay(scopeType) {          // scopeType passed in by frame(): 'sniper' | 'dmr' | 'holo' | undefined
   const show = scopeK > 0.82 && !dead && roundLive();
   const el = $('scope');
   if (show) {
+    el.className = scopeType || '';                      // 'sniper' | 'dmr' | 'holo' picks the overlay variant (CSS)
     el.style.opacity = Math.min(1, (scopeK - 0.82) / 0.12);
     if (!scopeShown) { el.style.display = 'block'; $('cross').style.visibility = 'hidden'; SFX.scope(); }
   } else if (scopeShown) { el.style.display = 'none'; $('cross').style.visibility = 'visible'; SFX.scope(); }
@@ -997,7 +1002,8 @@ function frame(now) {
 
     adsK += (((adsHeld && !dead) ? 1 : 0) - adsK) * (1 - Math.exp(-14 * dt));
     const wsel = inv[slot];
-    scopeK += (((wsel && wstats(wsel).scope) ? adsK : 0) - scopeK) * (1 - Math.exp(-20 * dt));
+    scopeType = (wsel && wstats(wsel).scope) || null;
+    scopeK += (((scopeType ? adsK : 0)) - scopeK) * (1 - Math.exp(-20 * dt));
     const tacMoving = !dead && me.grounded && Math.hypot(me.vx, me.vz) > C.RUN_SPEED * 1.05 &&
       (me.sliding || (lastInp.sprint && lastInp.fwd > 0 && !me.crouch));
     sprintK += ((tacMoving ? 1 : 0) - sprintK) * (1 - Math.exp(-8 * dt));
@@ -1069,7 +1075,7 @@ function frame(now) {
     fx.update(dt, clock);
     updateWorld(clock); loot.update(dt, clock); updatePrompt();
     updateDmgNumbers(dt);
-    updateRoundHud(); updateScopeOverlay(); drawCompass();
+    updateRoundHud(); updateScopeOverlay(scopeType); drawCompass();
   }
   renderer.render(scene, camera);
 }

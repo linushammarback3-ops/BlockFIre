@@ -154,6 +154,7 @@ function resetLife(p) {
   p.weapons = gg() ? [newWeaponInstance(GUNGAME_LADDER[Math.min(p.ggTier || 0, GUNGAME_LADDER.length - 1)], 'common'), null, null] : startingLoadout();
   p.slot = 0; p.heal = null; p.dmgLog = [];
   p.reloadEnd = 0; p.nextFire = 0; p.burst = 0; p.lastShot = 0; p.nextHeal = 0; p.burstLeft = 0; p.volleyEnd = 0;
+  if (p.state) p.state.ads = false;                                     // no scope glint carried over from the previous life
 }
 // True burst fire: abandoning a volley (switch / reload / pickup / drop) must not skip the volley cooldown.
 function cancelBurst(p) {
@@ -602,7 +603,7 @@ io.on('connection', (socket) => {
     const p = {
       id: socket.id, name, color, epoch: 0, lastT: now(), history: [],
       kills: 0, deaths: 0, streak: 0, multi: 0, lastKillAt: 0, ping: 0, lastCombat: 0, respawnAt: 0, mapVote: null, modeVote: null, team: tdm() ? pickTeam() : null,
-      state: { x: 0, y: 0, z: 0, vx: 0, vy: 0, vz: 0, yaw: 0, pitch: 0, crouch: false, grounded: true },
+      state: { x: 0, y: 0, z: 0, vx: 0, vy: 0, vz: 0, yaw: 0, pitch: 0, crouch: false, grounded: true, ads: false },
     };
     resetLife(p);
     const s = safeSpawn(p);
@@ -639,7 +640,7 @@ io.on('connection', (socket) => {
       return;
     }
     p.lastT = t;
-    p.state = { x: d.x, y: d.y, z: d.z, vx: d.vx, vy: d.vy, vz: d.vz, yaw: d.yaw, pitch: d.pitch, crouch: !!d.crouch, grounded: !!d.grounded };
+    p.state = { x: d.x, y: d.y, z: d.z, vx: d.vx, vy: d.vy, vz: d.vz, yaw: d.yaw, pitch: d.pitch, crouch: !!d.crouch, grounded: !!d.grounded, ads: !!d.ads };
     p.history.push({ t, x: d.x, y: d.y, z: d.z, crouch: !!d.crouch });
     while (p.history.length && p.history[0].t < t - HISTORY_MS) p.history.shift();
   });
@@ -782,7 +783,7 @@ setInterval(() => {
     const s = p.state;
     return {
       id: p.id, x: round(s.x), y: round(s.y), z: round(s.z), vx: round(s.vx), vy: round(s.vy), vz: round(s.vz),
-      yaw: round(s.yaw), pitch: round(s.pitch), crouch: s.crouch, grounded: s.grounded, w: curW(p)?.id ?? null, r: curW(p)?.rarity ?? 'common', dead: p.dead,
+      yaw: round(s.yaw), pitch: round(s.pitch), crouch: s.crouch, grounded: s.grounded, ads: !!s.ads, w: curW(p)?.id ?? null, r: curW(p)?.rarity ?? 'common', dead: p.dead,
     };
   });
   io.volatile.emit('snapshot', { players: list, champion: currentChampionId });

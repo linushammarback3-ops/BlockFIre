@@ -51,6 +51,26 @@ function buildCrown() {
   return g;
 }
 
+// Enemy sniper scope glint: a small soft white-cyan flare drawn on a canvas radial gradient. The texture + material are shared by every
+// character and created lazily on the first glint; each character gets its own cheap Sprite the first time it needs one. Plain alpha
+// blending, no depth write, no lights: it obeys the Phase 3-5 performance rules.
+let glintMat = null;
+function glintMaterial() {
+  if (!glintMat) {
+    const cv = document.createElement('canvas');
+    cv.width = 64; cv.height = 64;
+    const g = cv.getContext('2d');
+    const gr = g.createRadialGradient(32, 32, 0, 32, 32, 32);
+    gr.addColorStop(0, 'rgba(255,255,255,1)');
+    gr.addColorStop(0.18, 'rgba(225,248,255,0.95)');
+    gr.addColorStop(0.5, 'rgba(150,225,255,0.35)');
+    gr.addColorStop(1, 'rgba(150,225,255,0)');
+    g.fillStyle = gr; g.fillRect(0, 0, 64, 64);
+    glintMat = new THREE.SpriteMaterial({ map: new THREE.CanvasTexture(cv), transparent: true, depthWrite: false });
+  }
+  return glintMat;
+}
+
 export function createCharacter(colorHex, name = null, fx = null) {
   const root = new THREE.Group();
   const rig = new THREE.Group();
@@ -110,6 +130,7 @@ export function createCharacter(colorHex, name = null, fx = null) {
   let phase = 0;
   let crouchK = 0, deadK = 0, dead = false;
   let champ = false, crown = null, crownT = 0;
+  let glint = null, glintOn = false, glintT = 0;
 
   const nameplate = root.children.find((c) => c.isSprite);
   let curTeam = null;
@@ -155,8 +176,17 @@ export function createCharacter(colorHex, name = null, fx = null) {
     fire() { if (cur) cur.fire(); },
     reload(dur) { if (cur) cur.reload(dur); },
     cancelReload() { if (cur) cur.cancelReload(); },
+    // Sniper scope glint: shown while this (remote) player is scoped in with the sniper. Sits at the scope / muzzle height on the aim
+    // pivot (rig space (0.12, 1.56, -0.95)) so it pitches with the aim; hidden whenever the character is dead.
+    setGlint(visible) {
+      glintOn = !!visible;
+      if (glintOn && !glint) { glint = new THREE.Sprite(glintMaterial()); glint.position.set(0.12, 0.06, -0.95); glint.scale.setScalar(0.5); aim.add(glint); }
+      if (glint) glint.visible = glintOn && !dead;
+    },
+    get glint() { return glint; },
     setDead(d) {
       dead = d;
+      if (glint) glint.visible = glintOn && !d;
       if (cur) cur.group.visible = !d;
       if (nameplate) nameplate.visible = !d;
       if (crown) crown.visible = champ && !d;
@@ -197,6 +227,7 @@ export function createCharacter(colorHex, name = null, fx = null) {
         crown.rotation.y = crownT * 1.1;
         crown.position.y = 0.55 + Math.sin(crownT * 2.2) * 0.012;
       }
+      if (glint && glint.visible) { glintT += dt; glint.scale.setScalar(0.5 + Math.sin(glintT * 9) * 0.08); }   // gentle twinkle (transform only)
       if (cur) cur.update(dt);
     },
   };
