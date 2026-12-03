@@ -4,12 +4,13 @@
 
 export const RARITY = {
   common:    { name: 'Common',    color: '#ffffff', dmg: 1.0,  rate: 1.0,  recoil: 1.0, mag: 1.0 },
-  rare:      { name: 'Rare',      color: '#3b82f6', dmg: 1.15, rate: 1.10, recoil: 0.9, mag: 1.0 },
-  epic:      { name: 'Epic',      color: '#a855f7', dmg: 1.30, rate: 1.15, recoil: 0.8, mag: 1.25 },
-  legendary: { name: 'Legendary', color: '#eab308', dmg: 1.50, rate: 1.20, recoil: 0.7, mag: 1.4 },
+  rare:      { name: 'Rare',      color: '#3b82f6', dmg: 1.07, rate: 1.10, recoil: 0.9, mag: 1.0 },
+  epic:      { name: 'Epic',      color: '#a855f7', dmg: 1.14, rate: 1.15, recoil: 0.8, mag: 1.25 },
+  legendary: { name: 'Legendary', color: '#eab308', dmg: 1.22, rate: 1.20, recoil: 0.7, mag: 1.4 },
 };
 export const RARITY_ORDER = ['common', 'rare', 'epic', 'legendary'];
 
+// TTK pass: rarity damage is compressed (1.0 / 1.07 / 1.14 / 1.22) and base damage lowered so time-to-kill vs 100 HP + 50 shield (150 EHP) is ~40 % longer.
 // Base (Common) stats.
 //  cooldown = seconds between shots. spread = cone half-angle in degrees:
 //  base + move*(speed/8, capped at 1.5) + air (if airborne) + perShot*burstIndex (capped at burstMax); crouch*0.65.
@@ -29,10 +30,19 @@ const smgPattern = Array.from({ length: 32 }, (_, i) => {
 // Heavy rifle: slow, heavy, mostly vertical kick that settles into a steady climb.
 const heavyPattern = Array.from({ length: 20 }, (_, i) => [+(1.3 + 0.08 * Math.min(i, 6)).toFixed(3), +(0.3 * Math.sin(i * 1.1) * Math.min(i, 3) / 3).toFixed(3)]);
 
+// LMG: steady, mostly vertical climb that keeps rising for the whole 70-round belt (tiny sideways drift).
+const lmgPattern = Array.from({ length: 40 }, (_, i) => [+(0.75 + 0.045 * Math.min(i, 14)).toFixed(3), +(0.12 * Math.sin(i * 0.8)).toFixed(3)]);
+
+// Drum gun: medium kick with a wider wandering yaw than the AR (hybrid SMG / AR feel).
+const drumPattern = Array.from({ length: 45 }, (_, i) => {
+  const ramp = Math.min(i, 7) / 7;
+  return [+(0.42 + 0.04 * Math.min(i, 9)).toFixed(3), +(0.5 * Math.sin(i * 0.6) * ramp).toFixed(3)];
+});
+
 export const WEAPONS = {
   pistol: {
     id: 'pistol', name: 'Sidearm', auto: false, pellets: 1,
-    damage: 24, headMult: 2.0, cooldown: 0.16, mag: 12, reserve: 60, reload: 1.0, draw: 0.2,
+    damage: 19, headMult: 2.0, cooldown: 0.21, mag: 12, reserve: 60, reload: 1.0, draw: 0.2,
     spread: { base: 0.12, move: 0.9, air: 1.6, perShot: 0.25, burstMax: 0.9 },
     falloff: { start: 25, end: 70, min: 0.6 }, range: 220,
     recoil: { pattern: [[1.0, 0.25], [1.0, -0.25]], decay: 10 },
@@ -40,7 +50,7 @@ export const WEAPONS = {
   },
   ar: {
     id: 'ar', name: 'Assault Rifle', auto: true, pellets: 1,
-    damage: 19, headMult: 1.8, cooldown: 0.125, mag: 30, reserve: 120, reload: 2.0, draw: 0.4,
+    damage: 14, headMult: 1.8, cooldown: 0.125, mag: 30, reserve: 120, reload: 2.0, draw: 0.4,
     spread: { base: 0.85, move: 2.8, air: 4.5, perShot: 0.32, burstMax: 3.8 },
     falloff: { start: 30, end: 90, min: 0.65 }, range: 260,
     recoil: { pattern: arPattern, decay: 6 },
@@ -48,29 +58,29 @@ export const WEAPONS = {
   },
   shotgun: {
     id: 'shotgun', name: 'Pump Shotgun', auto: false, pellets: 8,
-    damage: 11, headMult: 1.5, cooldown: 0.85, mag: 6, reserve: 30, reload: 0.45, reloadPerShell: 0.38, draw: 0.5,
+    damage: 9, headMult: 1.5, cooldown: 0.85, mag: 6, reserve: 30, reload: 0.45, reloadPerShell: 0.38, draw: 0.5,
     spread: { base: 3.2, move: 1.0, air: 2.0, perShot: 0, burstMax: 0 },
     falloff: { start: 8, end: 30, min: 0.25 }, range: 80,
     recoil: { pattern: [[5.5, 0.5], [5.5, -0.5]], decay: 5 },
     burstReset: 0.5, tracer: '#ffe9a8', pump: true, adsFov: 66,
   },
   // Phase 4 -------------------------------------------------------------------------------------------------
-  // SMG: ~1000 RPM, quick reload, best close-range DPS in the game (15 dmg / 0.06 s = 250 DPS vs AR 206). Balance pass: wider spread
+  // SMG: ~1000 RPM, quick reload, best close-range DPS in the game (11 dmg / 0.06 s = 183 DPS vs AR 112). Balance pass: wider spread
   //      and damage that falls off from ~10 m (floor 22 % at 36 m) so it owns close range but cannot beam at mid/long range.
   smg: {
     id: 'smg', name: 'Submachine Gun', auto: true, pellets: 1,
-    damage: 15, headMult: 1.4, cooldown: 0.06, mag: 30, reserve: 120, reload: 1.35, draw: 0.3,
+    damage: 11, headMult: 1.4, cooldown: 0.06, mag: 30, reserve: 120, reload: 1.35, draw: 0.3,
     spread: { base: 0.75, move: 1.4, air: 2.2, perShot: 0.25, burstMax: 2.8 },
     falloff: { start: 10, end: 36, min: 0.22 }, range: 160,
     recoil: { pattern: smgPattern, decay: 8 },
     burstReset: 0.25, tracer: '#9be7ff', adsFov: 62,
   },
-  // Marksman / sniper rifle: one body shot = 72, headshot = 72 x 2.5 = 180 (kills through a full 100 HP + 50 shield on any rarity).
+  // Marksman / sniper rifle: body shot = 56.5 (3 to kill), Common headshot = 56.5 x 2.5 = 141 (just short of 150 EHP), but Rare+ headshots are 151+ -> upgraded snipers one-tap headshots.
   //  Slow bolt cycle, almost no damage falloff, deep scope zoom on RMB (scope: true -> client shows the scope reticle overlay
   //  and moves the camera to the eye). Hipfire / moving shots are very inaccurate, scoped + still is near pin-point.
   sniper: {
     id: 'sniper', name: 'Marksman Rifle', auto: false, pellets: 1, scope: true,
-    damage: 72, headMult: 2.5, cooldown: 1.3, mag: 5, reserve: 20, reload: 2.6, draw: 0.7,
+    damage: 56.5, headMult: 2.5, cooldown: 1.3, mag: 5, reserve: 20, reload: 2.6, draw: 0.7,
     spread: { base: 0.25, move: 3.5, air: 5.0, perShot: 0, burstMax: 0 },
     falloff: { start: 80, end: 220, min: 0.85 }, range: 400,
     recoil: { pattern: [[2.2, 0.25], [2.2, -0.25]], decay: 4 },
@@ -80,7 +90,7 @@ export const WEAPONS = {
   // Heavy Rifle: slow (~250 RPM) full-auto precision rifle, 34 dmg, tight first shots, strong range. Uses the red-dot / standard ADS zoom (no scope overlay).
   heavy_ar: {
     id: 'heavy_ar', name: 'Heavy Rifle', auto: true, pellets: 1,
-    damage: 34, headMult: 2.0, cooldown: 0.24, mag: 20, reserve: 80, reload: 2.2, draw: 0.45,
+    damage: 26, headMult: 2.0, cooldown: 0.26, mag: 20, reserve: 80, reload: 2.2, draw: 0.45,
     spread: { base: 0.25, move: 2.2, air: 3.5, perShot: 0.28, burstMax: 2.5 },
     falloff: { start: 45, end: 130, min: 0.75 }, range: 320,
     recoil: { pattern: heavyPattern, decay: 5 },
@@ -89,7 +99,7 @@ export const WEAPONS = {
   // Flint-Knock Pistol (gimmick): one huge shot, then you are launched backwards by `selfKnockback` m/s along -aim (rocket-jump tech).
   flintlock: {
     id: 'flintlock', name: 'Flint-Knock Pistol', auto: false, pellets: 1,
-    damage: 65, headMult: 2.0, cooldown: 0.4, mag: 1, reserve: 24, reload: 1.6, draw: 0.25,
+    damage: 48, headMult: 2.0, cooldown: 0.4, mag: 1, reserve: 24, reload: 1.6, draw: 0.25,
     spread: { base: 0.4, move: 1.2, air: 1.8, perShot: 0, burstMax: 0 },
     falloff: { start: 15, end: 45, min: 0.4 }, range: 140,
     recoil: { pattern: [[4.5, 0.6], [4.5, -0.6]], decay: 5 },
@@ -98,11 +108,89 @@ export const WEAPONS = {
   // Impulse Railgun (gimmick): pin-point energy slug. Hit enemies are shoved `targetKnockback` m/s along the shot direction (+7 m/s lift) by the server.
   railgun: {
     id: 'railgun', name: 'Impulse Railgun', auto: false, pellets: 1,
-    damage: 55, headMult: 1.8, cooldown: 1.1, mag: 3, reserve: 15, reload: 2.0, draw: 0.5,
+    damage: 42, headMult: 1.8, cooldown: 1.1, mag: 3, reserve: 15, reload: 2.0, draw: 0.5,
     spread: { base: 0.05, move: 0.8, air: 1.2, perShot: 0, burstMax: 0 },
     falloff: { start: 60, end: 180, min: 0.8 }, range: 350,
     recoil: { pattern: [[3.0, 0.2], [3.0, -0.2]], decay: 4 },
     burstReset: 1.0, tracer: '#38bdf8', adsFov: 50, targetKnockback: 22,
+  },
+  // TTK pass 2: eight new archetypes ----------------------------------------------------------------------------
+  // Burst Rifle: true 3-round burst. One trigger pull fires `burstCount` shots `burstDelay` s apart (client queues the follow-ups, server
+  //  validates them); `cooldown` is the time from the START of one volley to the start of the next (rate-scaled by rarity, burstDelay is fixed).
+  //  15 dmg: volley = 45 body / 85.5 all-headshot, so it needs 4 body volleys (3 volleys = 135 < 150 EHP).
+  burst_ar: {
+    id: 'burst_ar', name: 'Burst Rifle', auto: false, pellets: 1,
+    damage: 15, headMult: 1.9, cooldown: 0.42, mag: 24, reserve: 96, reload: 1.9, draw: 0.4,
+    burstCount: 3, burstDelay: 0.06,
+    spread: { base: 0.22, move: 2.0, air: 3.2, perShot: 0.3, burstMax: 2.0 },
+    falloff: { start: 35, end: 100, min: 0.7 }, range: 280,
+    recoil: { pattern: [[0.9, 0.2], [1.0, -0.2], [1.1, 0.25]], decay: 8 },
+    burstReset: 0.3, tracer: '#c4f542', adsFov: 50,
+  },
+  // Tactical Shotgun: full-auto close-quarters shotgun, 8 pellets, box magazine (single reload time, no per-shell loading).
+  auto_shotgun: {
+    id: 'auto_shotgun', name: 'Tactical Shotgun', auto: true, pellets: 8,
+    damage: 5.5, headMult: 1.4, cooldown: 0.32, mag: 8, reserve: 40, reload: 2.4, draw: 0.5,
+    spread: { base: 4.2, move: 1.0, air: 2.0, perShot: 0.15, burstMax: 0.8 },
+    falloff: { start: 6, end: 24, min: 0.2 }, range: 70,
+    recoil: { pattern: [[2.6, 0.5], [2.8, -0.5]], decay: 7 },
+    burstReset: 0.4, tracer: '#ffcf8a', adsFov: 66,
+  },
+  // Double-Barrel: break-action close-range cannon. Two shots, 10 heavy pellets, wide cone, very steep falloff, big self-knockback.
+  double_barrel: {
+    id: 'double_barrel', name: 'Double-Barrel', auto: false, pellets: 10,
+    damage: 9, headMult: 1.5, cooldown: 0.25, mag: 2, reserve: 20, reload: 2.3, draw: 0.55,
+    spread: { base: 5.2, move: 1.2, air: 2.2, perShot: 0, burstMax: 0 },
+    falloff: { start: 6, end: 18, min: 0.15 }, range: 60,
+    recoil: { pattern: [[7.0, 0.8], [7.0, -0.8]], decay: 4 },
+    burstReset: 0.5, tracer: '#ffd9a0', adsFov: 68, selfKnockback: 6,
+  },
+  // Light Machine Gun: 70-round suppression belt. Heavy movement spread, slow draw + reload, steady vertical climb.
+  lmg: {
+    id: 'lmg', name: 'Light Machine Gun', auto: true, pellets: 1,
+    damage: 13, headMult: 1.5, cooldown: 0.1, mag: 70, reserve: 140, reload: 3.4, draw: 0.65,
+    spread: { base: 0.9, move: 4.0, air: 5.0, perShot: 0.28, burstMax: 3.5 },
+    falloff: { start: 28, end: 95, min: 0.6 }, range: 280,
+    recoil: { pattern: lmgPattern, decay: 4 },
+    burstReset: 0.35, tracer: '#ffa34d', adsFov: 56,
+  },
+  // Hand Cannon: heavy semi-auto revolver, 6 rounds, pin-point when standing still, sharp kick, strong headshots (38 x 2.2 = 83).
+  revolver: {
+    id: 'revolver', name: 'Hand Cannon', auto: false, pellets: 1,
+    damage: 38, headMult: 2.2, cooldown: 0.48, mag: 6, reserve: 36, reload: 2.2, draw: 0.35,
+    spread: { base: 0.08, move: 1.6, air: 2.4, perShot: 0.9, burstMax: 2.5 },
+    falloff: { start: 30, end: 80, min: 0.65 }, range: 240,
+    recoil: { pattern: [[3.6, 0.5], [3.6, -0.5]], decay: 7 },
+    burstReset: 0.5, tracer: '#ffe27a', adsFov: 60,
+  },
+  // Drum Gun: hybrid SMG / AR with a 45-round drum, fast fire, heavy bloom on sustained fire.
+  drum_gun: {
+    id: 'drum_gun', name: 'Drum Gun', auto: true, pellets: 1,
+    damage: 11, headMult: 1.35, cooldown: 0.09, mag: 45, reserve: 135, reload: 2.7, draw: 0.4,
+    spread: { base: 1.0, move: 2.2, air: 3.4, perShot: 0.4, burstMax: 4.5 },
+    falloff: { start: 18, end: 60, min: 0.45 }, range: 200,
+    recoil: { pattern: drumPattern, decay: 6 },
+    burstReset: 0.3, tracer: '#ff9ff3', adsFov: 58,
+  },
+  // Scout DMR: semi-auto marksman rifle (no scope overlay, 38 deg ADS zoom). Strong long-range damage (38, 4 body shots / 2 headshots),
+  //  but hipfire blooms fast and is inaccurate: shoot it aimed.
+  dmr: {
+    id: 'dmr', name: 'Scout DMR', auto: false, pellets: 1, scope: false,
+    damage: 38, headMult: 2.0, cooldown: 0.34, mag: 10, reserve: 40, reload: 2.2, draw: 0.5,
+    spread: { base: 0.3, move: 4.2, air: 5.5, perShot: 1.1, burstMax: 3.0 },
+    falloff: { start: 70, end: 200, min: 0.9 }, range: 380,
+    recoil: { pattern: [[1.8, 0.3], [1.8, -0.3]], decay: 5 },
+    burstReset: 0.5, tracer: '#9be7a8', adsFov: 38,
+  },
+  // Shockwave Launcher (mobility / disruption): two-shot energy launcher. Moderate direct damage; hit enemies are shoved `targetKnockback`
+  //  m/s along the shot (server), and you are launched `selfKnockback` m/s backwards (client, like the flintlock).
+  shock_cannon: {
+    id: 'shock_cannon', name: 'Shockwave Launcher', auto: false, pellets: 1,
+    damage: 30, headMult: 1.3, cooldown: 0.9, mag: 2, reserve: 12, reload: 2.4, draw: 0.5,
+    spread: { base: 0.3, move: 1.0, air: 1.6, perShot: 0, burstMax: 0 },
+    falloff: { start: 25, end: 90, min: 0.6 }, range: 180,
+    recoil: { pattern: [[4.0, 0.4], [4.0, -0.4]], decay: 5 },
+    burstReset: 0.6, tracer: '#7dd3fc', adsFov: 58, targetKnockback: 28, selfKnockback: 14,
   },
 };
 // Aim-down-sights (right mouse): tighter spread, softer recoil, per-weapon zoom FOV (hip FOV is 75).
@@ -142,8 +230,9 @@ export function startingLoadout() {
 // Rarity weights [common, rare, epic, legendary] by crate tier (tier 1 = "hot" crates: rooftops, corner platforms, sky bridge).
 export const LOOT = {
   rarityWeights: [[55, 28, 13, 4], [25, 38, 26, 11]],
-  // Phase 4: SMG and sniper join the pool; balance pass 2 adds heavy_ar / flintlock / railgun (sum = 100). Railgun is the rarest.
-  weaponWeights: { pistol: 16, ar: 22, shotgun: 16, smg: 14, sniper: 8, heavy_ar: 10, flintlock: 8, railgun: 6 },
+  // Phase 4: SMG and sniper join the pool; balance pass 2 adds heavy_ar / flintlock / railgun; TTK pass 2 adds 8 more (16 weapons, sum = 100). Railgun is the rarest.
+  weaponWeights: { pistol: 9, ar: 11, shotgun: 7, smg: 8, sniper: 4, heavy_ar: 5, flintlock: 4, railgun: 3,
+    burst_ar: 8, auto_shotgun: 6, double_barrel: 5, lmg: 6, revolver: 7, drum_gun: 7, dmr: 6, shock_cannon: 4 },   // 16 weapons, sum = 100
   consumableWeights: { shield25: 30, shield50: 15, medkit: 30, ammo: 25 },
   crateRespawnMs: [30000, 45000],
 };

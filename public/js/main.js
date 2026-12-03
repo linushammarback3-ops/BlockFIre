@@ -60,6 +60,7 @@ let hp = 100, shield = 50, dead = false, deathUntil = 0, deathAngle = 0, deathPo
 let inv = [null, null, null], slot = 0, healSlot = null;
 let lastWheel = 0;
 let nextFire = 0, reloadEnd = 0, burst = 0, lastShotAt = 0, shotIdx = 0, lastEmptyClick = 0;
+let burstLeft = 0, burstNextAt = 0;   // true burst fire: follow-up shots still queued in the current volley + when the next one is due
 const _ws = new Map();                                // memoised: stats are immutable and read every frame
 const wstats = (w) => { const k = w.id + ':' + w.rarity; let st = _ws.get(k); if (!st) { st = getStats(w.id, w.rarity); _ws.set(k, st); } return st; };
 // Phase 4 match state (server-authoritative; endsAt / intermissionEnds are SERVER clock ms -> compare with serverNow()).
@@ -171,7 +172,7 @@ function readInput() {
     right: (input.isDown('right') ? 1 : 0) - (input.isDown('left') ? 1 : 0),
     jump,
     crouch: input.isDown('crouch'),
-    sprint: input.isDown('sprint') && !adsHeld && performance.now() >= nextFire,
+    sprint: input.isDown('sprint') && !adsHeld && performance.now() >= nextFire && burstLeft === 0,
     yaw,
   };
 }
@@ -239,7 +240,7 @@ $('play').addEventListener('click', () => {
 
 function applyLoadout(weapons, s) {
   inv = weapons; slot = s;
-  reloadEnd = 0; nextFire = 0; burst = 0; shotIdx = 0;
+  reloadEnd = 0; nextFire = 0; burst = 0; shotIdx = 0; burstLeft = 0; burstNextAt = 0;
   const w = inv[slot];
   if (w) myChar.setWeapon(w.id, w.rarity, 0.01); else myChar.setWeapon(null);
   buildHotbar(); updateHud();
@@ -407,7 +408,7 @@ socket.on('inv', ({ weapons, slot: s, keepState }) => {
   const prevSlot = slot;
   inv = weapons; slot = s;
   if (keepState) { buildHotbar(); updateHud(); return; }           // ammo-pack refill: nothing else changes
-  reloadEnd = 0; burst = 0; shotIdx = 0; myChar.cancelReload();
+  reloadEnd = 0; burst = 0; shotIdx = 0; burstLeft = 0; burstNextAt = 0; myChar.cancelReload();
   const w = inv[slot];
   if (w) { myChar.setWeapon(w.id, w.rarity, wstats(w).draw); nextFire = Math.max(nextFire, performance.now() + wstats(w).draw * 1000); if (slot !== prevSlot) SFX.pickup(); }
   else myChar.setWeapon(null);
@@ -416,7 +417,7 @@ socket.on('inv', ({ weapons, slot: s, keepState }) => {
 socket.on('vitals', ({ hp: h, shield: s }) => { hp = h; shield = s; updateHud(); });
 socket.on('heal', ({ heal }) => { healSlot = heal; buildHotbar(); });
 socket.on('died', ({ byName, w, respawnIn, x, y, z }) => {
-  dead = true; mouseHeld = false; adsHeld = false;
+  dead = true; mouseHeld = false; adsHeld = false; burstLeft = 0; burstNextAt = 0;
   deathUntil = performance.now() + respawnIn; deathPos = { x, y, z }; deathAngle = yaw;
   me.x = x; me.y = y; me.z = z; me.vx = me.vy = me.vz = 0;
   reloadEnd = 0; myChar.cancelReload(); myChar.setDead(true); myChar.group.visible = true;
@@ -469,6 +470,7 @@ function startReload() {
   const st = wstats(w);
   if (w.mag >= st.mag || w.reserve <= 0) return;
   const dur = reloadTime(st, w.mag);
+  burstLeft = 0; burstNextAt = 0;
   reloadEnd = performance.now() + dur * 1000 + 60;   // small margin: server finishes ~half an RTT later than we do
   myChar.reload(dur);
   SFX.reload();
@@ -505,7 +507,7 @@ function updatePrompt() {
 }
 function switchTo(n) {
   if (n === slot || !inv[n] || dead) return;
-  slot = n; reloadEnd = 0; burst = 0;
+  slot = n; reloadEnd = 0; burst = 0; burstLeft = 0; burstNextAt = 0;
   const w = inv[n], st = wstats(w);
   nextFire = Math.max(nextFire, performance.now() + st.draw * 1000);
   myChar.setWeapon(w.id, w.rarity, st.draw);
@@ -527,19 +529,29 @@ function drawShotEnd(from, e, color, fromServer = false) {
 function tryFire(now) {
   const w = inv[slot]; if (!w) return;
   const st = wstats(w);
-  const wants = st.auto ? mouseHeld : (now - fireQueuedAt < 140);
-  if (!wants || now < nextFire || reloadEnd) return;
-  if (w.mag <= 0) {
-    fireQueuedAt = -1e9;
-    if (w.reserve > 0) startReload();
-    else if (now - lastEmptyClick > 300) { SFX.empty(); lastEmptyClick = now; }
-    return;
+  const bursting = st.burstCount > 1;
+  if (burstLeft > 0 && (!bursting || w.mag <= 0 || reloadEnd || now > burstNextAt + 400)) burstLeft = 0;   // volley cut short / stale
+  const followUp = bursting && burstLeft > 0;
+  if (followUp) {
+    if (now < burstNextAt) return;                       // next shot of the volley is not due yet (no click needed when it is)
+  } else {
+    const wants = st.auto ? mouseHeld : (now - fireQueuedAt < 140);
+    if (!wants || now < nextFire || reloadEnd) return;
+    if (w.mag <= 0) {
+      fireQueuedAt = -1e9;
+      if (w.reserve > 0) startReload();
+      else if (now - lastEmptyClick > 300) { SFX.empty(); lastEmptyClick = now; }
+      return;
+    }
   }
   fireQueuedAt = -1e9;
-  nextFire = now + st.cooldown * 1000;
+  if (followUp) { burstLeft--; burstNextAt = now + st.burstDelay * 1000; }
+  else if (bursting) { burstLeft = st.burstCount - 1; burstNextAt = now + st.burstDelay * 1000; nextFire = now + st.cooldown * 1000; }   // cooldown = start of this volley -> start of the next
+  else nextFire = now + st.cooldown * 1000;
   if (now - lastShotAt > st.burstReset * 1000) { burst = 0; shotIdx = 0; }
   lastShotAt = now;
   w.mag--;
+  if (w.mag <= 0) burstLeft = 0;
 
   // 1. Cast from camera through crosshair to find the 3D point you are aiming at
   const vy = yaw + rc.y, vp = Math.max(-1.35, Math.min(1.35, pitch + rc.p)), cp = Math.cos(vp);

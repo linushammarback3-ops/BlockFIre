@@ -20,7 +20,7 @@ const crates = ev(S.A, 'init')[0].crates;
 const track = () => { for (const n of N) for (const l of S[n].log) if ((l[0] === 'respawn' || l[0] === 'correct') && l[1].epoch > epoch[n]) epoch[n] = l[1].epoch; };
 const place = (n, x, y, z) => { track(); S[n].send('state', { x, y, z, vx: 0, vy: 0, vz: 0, yaw: 0, pitch: 0, crouch: false, grounded: true, e: epoch[n] }); };
 const stand = async (n, x, y, z) => { await adv(2500); place(n, x, y, z); await adv(60); };      // legal teleport (movement sanity needs elapsed time)
-// corridor x=50, z in [-20,0] is free of map geometry. Shooters aim at head height (eye 1.55 = pistol headshot = 48 dmg).
+// corridor x=50, z in [-20,0] is free of map geometry. Shooters aim at head height (eye 1.55 = pistol headshot = 38 dmg).
 const X = 50, ZA = -5, ZB = -8, ZC = -11;
 const fireAt = async (shooter, z, dirz, n = 1) => { for (let i = 0; i < n; i++) { S[shooter].send('fire', { o: [X, 1.55, z], d: [0, 0, dirz], seed: 11 + i, t: Date.now(), ads: false }); await adv(170); } };
 const scoreOf = (id) => ev(S.A, 'scores').at(-1).find((r) => r.id === id);
@@ -29,31 +29,31 @@ const setup = async () => { await stand('A', X, 0, ZA); place('B', X, 0, ZB); pl
 
 // ================= 1. assist counts as kill =================
 await adv(3000); await setup();
-await fireAt('A', ZA, -1, 3);                                   // A: 3 headshots = 144 of B's 150 (shield 50 + hp 100)
-ok(ev(S.A, 'hit').filter((h) => !h.kill).length === 3, 'A landed 3 headshots on B (B at 6 HP)');
+await fireAt('A', ZA, -1, 3);                                   // A: 3 headshots = 114 of B's 150 (shield 50 + hp 100) -> B at 36 HP
+ok(ev(S.A, 'hit').filter((h) => !h.kill).length === 3, 'A landed 3 headshots on B (B at 36 HP)');
 ok(scoreOf('idA').kills === 0, 'no kill yet');
 await fireAt('C', ZC, +1, 1);                                   // C finishes B (steals the kill)
 let k = lastKill();
 ok(k && k.killer === 'idC' && k.victim === 'idB', 'C is the finisher');
-ok(k.assist && k.assist.id === 'idA' && k.assist.name === 'A' && k.assist.share === 96, `kill event names the assister with their share (${JSON.stringify(k.assist)})`);
+ok(k.assist && k.assist.id === 'idA' && k.assist.name === 'A' && k.assist.share === 76, `kill event names the assister with their share (${JSON.stringify(k.assist)})`);
 ok(scoreOf('idC').kills === 1 && scoreOf('idA').kills === 1, 'finisher AND assister each get a full kill');
 ok(scoreOf('idB').deaths === 1, 'victim dies once (no double death)');
 ok(ev(S.A, 'kill').length === 1 && ev(S.B, 'kill').length === 1, 'kill event broadcast to everyone, once');
 ok(!ev(S.A, 'hit').some((h) => h.kill), 'assister got no kill hit-marker (the pop-up is client side)');
 
-// below the threshold: A deals 96 of 150 = 64 %  -> no assist
+// below the threshold: A deals 76 of 150 = 51 %  -> no assist
 await adv(3300); await setup();
 const kA = scoreOf('idA').kills;
-await fireAt('A', ZA, -1, 2);                                   // 96
-await fireAt('C', ZC, +1, 2);                                   // 48 + 6 (overkill ignored) = 54
+await fireAt('A', ZA, -1, 2);                                   // 76
+await fireAt('C', ZC, +1, 2);                                   // 76 (overkill ignored)
 k = lastKill();
-ok(k.victim === 'idB' && k.killer === 'idC' && k.assist === null, 'A dealt 64 % -> no assist credit');
+ok(k.victim === 'idB' && k.killer === 'idC' && k.assist === null, 'A dealt 51 % -> no assist credit');
 ok(scoreOf('idA').kills === kA && scoreOf('idC').kills === 2, 'only the finisher scored');
 
-// 75 % boundary: 120 of 150 is exactly... (not reachable with 48 dmg shots) -> use body shots to hit exactly: skipped; window test instead
+// 75 % boundary: 120 of 150 is exactly... (not reachable with 38 dmg shots) -> use body shots to hit exactly: skipped; window test instead
 // outside the 30 s window: A's damage expires
 await adv(3300); await setup();
-await fireAt('A', ZA, -1, 3);                                   // 144
+await fireAt('A', ZA, -1, 3);                                   // 114
 await adv(31000); place('B', X, 0, ZB); place('A', X, 0, ZA); place('C', X, 0, ZC); await adv(60);
 await fireAt('C', ZC, +1, 1);
 k = lastKill();
@@ -136,9 +136,9 @@ await adv(600); ok(healOf('A').type === 'medkit', 'dropped stack is not re-picke
 
 // medkit heals HP
 await adv(3300); await setup();
-await fireAt('B', ZB, +1, 3);                                   // 144 dmg to A: shield 50 -> 0, hp 100 -> 6
+await fireAt('B', ZB, +1, 3);                                   // 114 dmg to A: shield 50 -> 0, hp 100 -> 36
 const hurt = ev(S.A, 'hurt').at(-1);
-ok(hurt.hp > 0 && hurt.hp < 20, `A is nearly dead (hp ${hurt.hp})`);
+ok(hurt.hp > 0 && hurt.hp < 40, `A is nearly dead (hp ${hurt.hp})`);
 S.A.send('useHeal'); await adv(80);
 v = ev(S.A, 'vitals').at(-1);
 ok(v.heal && v.hp === hurt.hp + 50, `Medkit restores 50 HP (${hurt.hp} -> ${v.hp})`);

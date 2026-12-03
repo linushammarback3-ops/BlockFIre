@@ -283,8 +283,251 @@ function buildRailgun() {
   return { group: g, muzzle, eject, mag, trim: [trim], ejectType: 'small', ejectOnFire: false };
 }
 
-export const BUILDERS = { pistol: buildPistol, ar: buildAR, shotgun: buildShotgun, smg: buildSMG, sniper: buildSniper, heavy_ar: buildHeavyAR, flintlock: buildFlintlock, railgun: buildRailgun };
-const FLASH_SCALE = { pistol: 0.4, ar: 0.55, shotgun: 0.75, smg: 0.42, sniper: 0.85, heavy_ar: 0.7, flintlock: 1.05, railgun: 0.6 };
+// ---------------------------------------------------------------- TTK pass 2: eight new archetypes
+// All follow the builder contract (origin = right-hand grip, barrel -Z, muzzle < 1.43 m from the grip). Static emissive materials only:
+// no PointLights and no additive glow meshes. Materials come from MAT, casings from the shared SHELL_GEO.
+
+// Burst Rifle: slim precision carbine. Rail-mounted holo, slim handguard, flash hider, angled grip, fixed stock. Muzzle 1.02 m.
+function buildBurstAR() {
+  const g = new THREE.Group(), trim = std('#ffffff', 0.3, 0.4, { emissive: '#ffffff', emissiveIntensity: 0.55 });
+  B(g, 0.07, 0.09, 0.42, MAT.gun, 0, 0.0, -0.08);                         // receiver
+  B(g, 0.072, 0.012, 0.28, trim, 0, 0.052, -0.08);                        // rarity trim line
+  B(g, 0.004, 0.035, 0.08, MAT.dark, 0.036, 0.012, -0.05);                // ejection port
+  B(g, 0.058, 0.14, 0.07, MAT.poly, 0, -0.095, 0.035, 0.3);               // pistol grip
+  B(g, 0.014, 0.012, 0.1, MAT.poly, 0, -0.05, -0.1);                      // trigger guard
+  B(g, 0.01, 0.03, 0.012, MAT.dark, 0, -0.03, -0.075);                    // trigger
+  B(g, 0.062, 0.04, 0.08, MAT.dark, 0, -0.06, -0.15);                     // magwell
+  B(g, 0.08, 0.075, 0.36, MAT.poly, 0, 0.012, -0.5);                      // slim handguard
+  for (let i = 0; i < 3; i++) for (const sx of [-1, 1]) B(g, 0.004, 0.03, 0.04, MAT.dark, sx * 0.041, 0.012, -0.4 - i * 0.09); // vents
+  B(g, 0.036, 0.012, 0.62, MAT.steel, 0, 0.056, -0.34);                   // top rail
+  Cyl(g, 0.014, 0.26, MAT.steel, 0, 0.012, -0.8);                         // barrel
+  Cyl(g, 0.024, 0.09, MAT.dark, 0, 0.012, -0.97);                         // flash hider
+  B(g, 0.01, 0.04, 0.012, MAT.dark, 0, 0.082, -0.84);                     // front sight post
+  const op = grp(g, 0, 0.1, -0.12);                                       // compact holo
+  B(op, 0.044, 0.012, 0.1, MAT.dark, 0, -0.024, 0); B(op, 0.01, 0.05, 0.09, MAT.dark, -0.02, 0, 0); B(op, 0.01, 0.05, 0.09, MAT.dark, 0.02, 0, 0);
+  B(op, 0.036, 0.04, 0.004, MAT.glass, 0, 0, -0.035); B(op, 0.005, 0.005, 0.004, MAT.dot, 0, 0, -0.037);
+  Cyl(g, 0.02, 0.2, MAT.steel, 0, 0.02, 0.26);                            // buffer tube
+  B(g, 0.056, 0.12, 0.2, MAT.poly, 0, -0.005, 0.36);                      // stock
+  B(g, 0.06, 0.13, 0.026, MAT.dark, 0, -0.005, 0.47);                     // butt pad
+  const bolt = grp(g, 0.034, 0.012, -0.04); B(bolt, 0.012, 0.025, 0.055, MAT.brass);
+  const mag = grp(g, 0, -0.13, -0.15);
+  B(mag, 0.048, 0.1, 0.075, MAT.dark, 0, 0.0, 0); B(mag, 0.048, 0.08, 0.075, MAT.dark, 0, -0.08, 0.012, -0.1); B(mag, 0.05, 0.012, 0.08, trim, 0, -0.02, 0);
+  const muzzle = grp(g, 0, 0.012, -1.02), eject = grp(g, 0.045, 0.012, -0.04);
+  return { group: g, muzzle, eject, mag, slide: bolt, slideTravel: 0.06, trim: [trim], ejectType: 'small', ejectOnFire: true };
+}
+
+// Tactical Shotgun: full-auto CQC shotgun. Fat vented shroud over a short barrel, top rail + red-dot, vertical foregrip, big box mag,
+// collapsible stock. Casings eject on fire (type 'shell'). Muzzle 0.86 m.
+function buildAutoShotgun() {
+  const g = new THREE.Group(), trim = std('#ffffff', 0.3, 0.4, { emissive: '#ffffff', emissiveIntensity: 0.55 });
+  B(g, 0.08, 0.11, 0.4, MAT.gun, 0, 0.01, -0.08);                         // receiver
+  B(g, 0.082, 0.012, 0.26, trim, 0, 0.07, -0.08);                         // rarity trim line
+  B(g, 0.004, 0.04, 0.09, MAT.dark, 0.041, 0.02, -0.06);                  // ejection port
+  B(g, 0.058, 0.14, 0.07, MAT.poly, 0, -0.1, 0.04, 0.3);                  // pistol grip
+  B(g, 0.014, 0.012, 0.1, MAT.poly, 0, -0.055, -0.1);                     // trigger guard
+  B(g, 0.01, 0.03, 0.012, MAT.dark, 0, -0.035, -0.075);                   // trigger
+  B(g, 0.1, 0.1, 0.34, MAT.poly, 0, 0.03, -0.45);                         // heavy shroud
+  for (let i = 0; i < 4; i++) for (const sx of [-1, 1]) B(g, 0.004, 0.05, 0.03, MAT.dark, sx * 0.051, 0.03, -0.35 - i * 0.07); // shroud vents
+  Cyl(g, 0.034, 0.3, MAT.gun, 0, 0.03, -0.7);                             // fat barrel
+  Cyl(g, 0.04, 0.05, MAT.dark, 0, 0.03, -0.84);                           // muzzle collar
+  B(g, 0.036, 0.012, 0.5, MAT.steel, 0, 0.081, -0.3);                     // top rail
+  const op = grp(g, 0, 0.115, -0.16);                                     // mini red-dot
+  B(op, 0.04, 0.01, 0.07, MAT.dark, 0, -0.025, 0); B(op, 0.01, 0.045, 0.06, MAT.dark, -0.02, 0, 0); B(op, 0.01, 0.045, 0.06, MAT.dark, 0.02, 0, 0);
+  B(op, 0.034, 0.04, 0.004, MAT.glass, 0, 0.002, -0.03); B(op, 0.005, 0.005, 0.004, MAT.dot, 0, 0.002, -0.032);
+  B(g, 0.032, 0.09, 0.034, MAT.poly, 0, -0.04, -0.5);                     // vertical foregrip
+  B(g, 0.06, 0.012, 0.22, MAT.steel, 0, -0.02, 0.2);                      // stock hinge arm
+  B(g, 0.052, 0.12, 0.22, MAT.poly, 0, -0.01, 0.38);                      // stock
+  B(g, 0.058, 0.13, 0.026, MAT.dark, 0, -0.01, 0.5);                      // butt pad
+  const bolt = grp(g, 0.04, 0.02, -0.04); B(bolt, 0.012, 0.03, 0.06, MAT.brass);
+  const mag = grp(g, 0, -0.14, -0.14);                                    // box magazine
+  B(mag, 0.07, 0.12, 0.12, MAT.dark, 0, 0.0, 0); B(mag, 0.074, 0.014, 0.124, MAT.steel, 0, -0.066, 0); B(mag, 0.074, 0.012, 0.124, trim, 0, 0.01, 0);
+  const muzzle = grp(g, 0, 0.03, -0.86), eject = grp(g, 0.046, 0.02, -0.06);
+  return { group: g, muzzle, eject, mag, slide: bolt, slideTravel: 0.06, trim: [trim], ejectType: 'shell', ejectOnFire: true };
+}
+
+// Double-Barrel: break-action coach gun. Two stacked-side-by-side steel barrels with a rib, brass bead, hinge + lever, walnut forend and
+// stock. No magazine: the reload reuses the shotgun shell-loading prop. Muzzle 0.90 m.
+function buildDoubleBarrel() {
+  const g = new THREE.Group(), trim = std('#ffffff', 0.3, 0.4, { emissive: '#ffffff', emissiveIntensity: 0.55 });
+  B(g, 0.08, 0.1, 0.22, MAT.gun, 0, 0.02, -0.06);                         // action / breech block
+  B(g, 0.082, 0.012, 0.16, trim, 0, 0.076, -0.06);                        // rarity trim
+  B(g, 0.09, 0.012, 0.03, MAT.brass, 0, -0.034, -0.17);                   // hinge pin plate
+  for (const sx of [-1, 1]) Cyl(g, 0.026, 0.7, MAT.gun, sx * 0.027, 0.045, -0.55);   // twin barrels
+  B(g, 0.016, 0.01, 0.68, MAT.steel, 0, 0.083, -0.55);                    // rib between the barrels
+  for (const sx of [-1, 1]) Cyl(g, 0.0285, 0.02, MAT.dark, sx * 0.027, 0.045, -0.9 + 0.06);   // muzzle rings
+  const bead = new THREE.Mesh(new THREE.SphereGeometry(0.01, 8, 8), MAT.brass); bead.position.set(0, 0.092, -0.88); g.add(bead);
+  B(g, 0.09, 0.06, 0.26, MAT.wood, 0, -0.02, -0.4);                       // forend
+  B(g, 0.014, 0.012, 0.07, MAT.steel, 0, 0.078, 0.05);                    // top lever
+  B(g, 0.016, 0.025, 0.016, MAT.steel, 0.018, 0.092, 0.07);               // hammer spurs (shown as visible tops)
+  B(g, 0.014, 0.012, 0.1, MAT.poly, 0, -0.045, -0.02);                    // trigger guard
+  B(g, 0.01, 0.03, 0.012, MAT.dark, -0.008, -0.025, -0.02); B(g, 0.01, 0.03, 0.012, MAT.dark, 0.008, -0.025, -0.045);   // two triggers
+  B(g, 0.05, 0.1, 0.14, MAT.wood, 0, 0.0, 0.14);                          // wrist
+  B(g, 0.056, 0.13, 0.36, MAT.wood, 0, -0.035, 0.38);                     // stock
+  B(g, 0.062, 0.15, 0.03, MAT.dark, 0, -0.035, 0.58);                     // butt pad
+  const shell = grp(g, 0, -0.09, -0.1); Cyl(shell, 0.014, 0.06, MAT.shell); Cyl(shell, 0.0145, 0.012, MAT.brass, 0, 0, 0.026); shell.visible = false;
+  const muzzle = grp(g, 0, 0.045, -0.9), eject = grp(g, 0.04, 0.04, -0.1);
+  return { group: g, muzzle, eject, mag: null, shellProp: shell, trim: [trim], ejectType: 'shell', ejectOnFire: false };
+}
+
+// Light Machine Gun: heavy receiver, carry handle with rail, fluted barrel in a perforated heat shroud, folded bipod, big belt box on the
+// left-hand side of the receiver as the "mag", fixed stock. Muzzle 1.28 m.
+function buildLMG() {
+  const g = new THREE.Group(), trim = std('#ffffff', 0.3, 0.4, { emissive: '#ffffff', emissiveIntensity: 0.55 });
+  B(g, 0.094, 0.12, 0.5, MAT.gun, 0, 0.01, -0.1);                         // heavy receiver
+  B(g, 0.096, 0.012, 0.34, trim, 0, 0.076, -0.1);                         // rarity trim line
+  B(g, 0.004, 0.045, 0.1, MAT.dark, 0.048, 0.03, -0.05);                  // ejection port
+  B(g, 0.062, 0.15, 0.075, MAT.poly, 0, -0.105, 0.045, 0.3);              // pistol grip
+  B(g, 0.014, 0.012, 0.11, MAT.poly, 0, -0.06, -0.1);                     // trigger guard
+  B(g, 0.01, 0.03, 0.012, MAT.dark, 0, -0.04, -0.075);                    // trigger
+  B(g, 0.1, 0.1, 0.44, MAT.poly, 0, 0.03, -0.58);                         // heat shroud
+  for (let i = 0; i < 5; i++) for (const sx of [-1, 1]) B(g, 0.004, 0.05, 0.04, MAT.dark, sx * 0.051, 0.03, -0.42 - i * 0.075);   // perforations
+  Cyl(g, 0.022, 0.34, MAT.steel, 0, 0.03, -1.02);                         // barrel
+  for (let i = 0; i < 3; i++) Cyl(g, 0.028, 0.02, MAT.dark, 0, 0.03, -0.9 - i * 0.1);   // fluting rings
+  Cyl(g, 0.034, 0.1, MAT.dark, 0, 0.03, -1.23);                           // muzzle brake
+  B(g, 0.07, 0.012, 0.014, MAT.steel, 0, 0.03, -1.2);                     // brake port
+  B(g, 0.03, 0.05, 0.36, MAT.steel, 0, 0.098, -0.14);                     // carry handle (top rail)
+  B(g, 0.03, 0.07, 0.03, MAT.steel, 0, 0.074, 0.03); B(g, 0.03, 0.07, 0.03, MAT.steel, 0, 0.074, -0.3);   // handle posts
+  for (const sx of [-1, 1]) B(g, 0.01, 0.12, 0.014, MAT.steel, sx * 0.03, -0.06, -0.76);   // folded bipod legs
+  B(g, 0.06, 0.016, 0.08, MAT.dark, 0, -0.025, -0.76);                    // bipod mount
+  Cyl(g, 0.024, 0.2, MAT.steel, 0, 0.02, 0.3);                            // buffer tube
+  B(g, 0.07, 0.15, 0.28, MAT.poly, 0, -0.01, 0.46);                       // stock
+  B(g, 0.076, 0.17, 0.03, MAT.dark, 0, -0.01, 0.62);                      // butt pad
+  const bolt = grp(g, 0.05, 0.03, -0.03); B(bolt, 0.012, 0.03, 0.07, MAT.brass);
+  const mag = grp(g, 0, -0.17, -0.15);                                    // belt box
+  B(mag, 0.1, 0.16, 0.16, MAT.dark, 0, 0.0, 0); B(mag, 0.104, 0.014, 0.164, MAT.steel, 0, -0.088, 0); B(mag, 0.104, 0.012, 0.164, trim, 0, 0.02, 0);
+  const muzzle = grp(g, 0, 0.03, -1.28), eject = grp(g, 0.052, 0.03, -0.03);
+  return { group: g, muzzle, eject, mag, slide: bolt, slideTravel: 0.06, trim: [trim], ejectType: 'rifle', ejectOnFire: true };
+}
+
+// Hand Cannon: chunky revolver. Solid frame, fluted cylinder (the `mag`: it swings away on reload), full under-lug barrel with a rib,
+// walnut grip, exposed hammer that kicks back (`slide`). Casings stay in the cylinder. Muzzle 0.66 m.
+function buildRevolver() {
+  const g = new THREE.Group(), trim = std('#ffffff', 0.3, 0.4, { emissive: '#ffffff', emissiveIntensity: 0.55 });
+  B(g, 0.05, 0.09, 0.22, MAT.gun, 0, 0.02, -0.06);                        // frame
+  B(g, 0.052, 0.012, 0.16, trim, 0, 0.068, -0.06);                        // rarity trim line
+  B(g, 0.056, 0.17, 0.085, MAT.wood, 0, -0.1, 0.07, 0.3);                 // grip
+  B(g, 0.058, 0.03, 0.05, MAT.dark, 0, -0.19, 0.1, 0.3);                  // grip cap
+  B(g, 0.012, 0.012, 0.1, MAT.poly, 0, -0.04, -0.06);                     // trigger guard (bottom)
+  B(g, 0.012, 0.04, 0.012, MAT.poly, 0, -0.02, -0.11);                    // trigger guard (front)
+  B(g, 0.01, 0.03, 0.012, MAT.dark, 0, -0.01, -0.03);                     // trigger
+  Cyl(g, 0.024, 0.34, MAT.steel, 0, 0.055, -0.4);                         // barrel
+  B(g, 0.02, 0.012, 0.34, MAT.dark, 0, 0.085, -0.4);                      // top rib
+  B(g, 0.04, 0.04, 0.3, MAT.steel, 0, 0.02, -0.38);                       // under-lug
+  Cyl(g, 0.03, 0.03, MAT.dark, 0, 0.055, -0.58);                          // muzzle crown
+  B(g, 0.01, 0.025, 0.012, MAT.dark, 0, 0.1, -0.58);                      // front sight
+  B(g, 0.02, 0.016, 0.03, MAT.dark, 0, 0.094, 0.03);                      // rear sight
+  const hammer = grp(g, 0, 0.09, 0.07); B(hammer, 0.014, 0.05, 0.018, MAT.dark, 0, 0.0, 0, -0.5); B(hammer, 0.018, 0.016, 0.03, MAT.steel, 0, 0.03, 0.01);
+  const mag = grp(g, 0, 0.055, -0.14);                                    // cylinder (swings away on reload)
+  Cyl(mag, 0.046, 0.09, MAT.steel);
+  for (let i = 0; i < 6; i++) { const a = i * Math.PI / 3; B(mag, 0.012, 0.012, 0.092, MAT.dark, Math.cos(a) * 0.034, Math.sin(a) * 0.034, 0); }   // chamber flutes
+  Cyl(mag, 0.047, 0.012, trim, 0, 0, 0.044);                              // rarity band at the rear
+  const muzzle = grp(g, 0, 0.055, -0.66), eject = grp(g, 0.03, 0.05, -0.1);
+  return { group: g, muzzle, eject, mag, slide: hammer, slideTravel: 0.045, trim: [trim], ejectType: 'small', ejectOnFire: false };
+}
+
+// Drum Gun: hybrid SMG / AR. Short vented shroud, top rail + red-dot, vertical grip, wire stock and a big round 45-round drum (the `mag`).
+// The drum is one cylinder with its axis along X. Muzzle 0.94 m.
+function buildDrumGun() {
+  const g = new THREE.Group(), trim = std('#ffffff', 0.3, 0.4, { emissive: '#ffffff', emissiveIntensity: 0.55 });
+  B(g, 0.072, 0.1, 0.4, MAT.gun, 0, 0.015, -0.1);                         // receiver
+  B(g, 0.074, 0.012, 0.26, trim, 0, 0.071, -0.1);                         // rarity trim line
+  B(g, 0.004, 0.036, 0.08, MAT.dark, 0.037, 0.03, -0.08);                 // ejection port
+  B(g, 0.058, 0.14, 0.07, MAT.poly, 0, -0.095, 0.04, 0.3);                // pistol grip
+  B(g, 0.014, 0.012, 0.1, MAT.poly, 0, -0.05, -0.1);                      // trigger guard
+  B(g, 0.01, 0.03, 0.012, MAT.dark, 0, -0.03, -0.075);                    // trigger
+  B(g, 0.09, 0.09, 0.3, MAT.poly, 0, 0.025, -0.5);                        // handguard
+  for (let i = 0; i < 3; i++) for (const sx of [-1, 1]) B(g, 0.004, 0.04, 0.035, MAT.dark, sx * 0.046, 0.025, -0.4 - i * 0.075);
+  B(g, 0.03, 0.085, 0.034, MAT.poly, 0, -0.04, -0.52);                    // vertical foregrip
+  Cyl(g, 0.016, 0.22, MAT.steel, 0, 0.025, -0.78);                        // barrel
+  Cyl(g, 0.026, 0.1, MAT.dark, 0, 0.025, -0.89);                          // muzzle device
+  B(g, 0.036, 0.012, 0.44, MAT.steel, 0, 0.083, -0.2);                    // top rail
+  const op = grp(g, 0, 0.125, -0.12);                                     // mini red-dot
+  B(op, 0.04, 0.01, 0.07, MAT.dark, 0, -0.03, 0); B(op, 0.01, 0.045, 0.06, MAT.dark, -0.02, -0.008, 0); B(op, 0.01, 0.045, 0.06, MAT.dark, 0.02, -0.008, 0);
+  B(op, 0.034, 0.04, 0.004, MAT.glass, 0, -0.005, -0.03); B(op, 0.005, 0.005, 0.004, MAT.dot, 0, -0.005, -0.032);
+  B(g, 0.02, 0.014, 0.014, MAT.steel, 0, 0.0, 0.17);                      // stock hinge
+  for (const sx of [-1, 1]) B(g, 0.008, 0.008, 0.22, MAT.steel, sx * 0.02, -0.01, 0.28);   // wire stock rails
+  B(g, 0.05, 0.1, 0.02, MAT.dark, 0, -0.01, 0.395);                       // stock butt
+  const bolt = grp(g, 0.036, 0.03, -0.06); B(bolt, 0.012, 0.025, 0.05, MAT.brass);
+  const mag = grp(g, 0, -0.16, -0.12);                                    // drum
+  const drum = new THREE.Mesh(new THREE.CylinderGeometry(0.1, 0.1, 0.07, 18), MAT.dark); drum.rotation.z = Math.PI / 2; drum.castShadow = true; mag.add(drum);
+  const rim = new THREE.Mesh(new THREE.CylinderGeometry(0.103, 0.103, 0.014, 18), trim); rim.rotation.z = Math.PI / 2; mag.add(rim);   // rarity band around the drum
+  const hub = new THREE.Mesh(new THREE.CylinderGeometry(0.04, 0.04, 0.076, 10), MAT.steel); hub.rotation.z = Math.PI / 2; mag.add(hub);
+  B(mag, 0.05, 0.07, 0.06, MAT.dark, 0, 0.1, 0);                          // feed neck
+  const muzzle = grp(g, 0, 0.025, -0.94), eject = grp(g, 0.042, 0.03, -0.06);
+  return { group: g, muzzle, eject, mag, slide: bolt, slideTravel: 0.055, trim: [trim], ejectType: 'small', ejectOnFire: true };
+}
+
+// Scout DMR: slim semi-auto marksman rifle. Skeletal stock with cheek riser, long free-floated barrel + brake, low-profile 4x optic
+// (no scope overlay: the glass is a plain lens), side charging handle that cycles (`slide`), 10-round box mag. Muzzle 1.32 m.
+function buildDMR() {
+  const g = new THREE.Group(), trim = std('#ffffff', 0.3, 0.4, { emissive: '#ffffff', emissiveIntensity: 0.55 });
+  B(g, 0.066, 0.09, 0.46, MAT.gun, 0, 0.01, -0.1);                        // receiver
+  B(g, 0.068, 0.012, 0.3, trim, 0, 0.061, -0.1);                          // rarity trim line
+  B(g, 0.004, 0.035, 0.09, MAT.dark, 0.034, 0.015, -0.06);                // ejection port
+  B(g, 0.056, 0.14, 0.07, MAT.poly, 0, -0.095, 0.04, 0.3);                // pistol grip
+  B(g, 0.012, 0.012, 0.1, MAT.poly, 0, -0.05, -0.1);                      // trigger guard
+  B(g, 0.01, 0.03, 0.012, MAT.dark, 0, -0.03, -0.075);                    // trigger
+  B(g, 0.07, 0.07, 0.4, MAT.poly, 0, 0.012, -0.58);                       // slim forend
+  for (let i = 0; i < 3; i++) for (const sx of [-1, 1]) B(g, 0.004, 0.028, 0.04, MAT.dark, sx * 0.036, 0.012, -0.46 - i * 0.1);
+  B(g, 0.036, 0.012, 0.8, MAT.steel, 0, 0.066, -0.4);                     // top rail
+  Cyl(g, 0.016, 0.3, MAT.steel, 0, 0.012, -1.0);                          // free-floated barrel
+  Cyl(g, 0.026, 0.1, MAT.dark, 0, 0.012, -1.26);                          // muzzle brake
+  for (let i = 0; i < 2; i++) B(g, 0.056, 0.01, 0.014, MAT.steel, 0, 0.012, -1.24 - i * 0.03);
+  const sc = grp(g, 0, 0.115, -0.1);                                      // low optic
+  Cyl(sc, 0.026, 0.3, MAT.dark); Cyl(sc, 0.036, 0.07, MAT.dark, 0, 0, -0.17); Cyl(sc, 0.03, 0.05, MAT.dark, 0, 0, 0.16);
+  Cyl(sc, 0.034, 0.004, MAT.glass, 0, 0, -0.208);
+  B(sc, 0.022, 0.024, 0.03, MAT.steel, 0, 0.034, -0.02);                  // elevation turret
+  B(g, 0.03, 0.04, 0.04, MAT.steel, 0, 0.08, -0.2); B(g, 0.03, 0.04, 0.04, MAT.steel, 0, 0.08, 0.0);   // rings
+  B(g, 0.05, 0.13, 0.26, MAT.poly, 0, -0.01, 0.34);                       // stock body
+  B(g, 0.046, 0.05, 0.2, MAT.poly, 0, 0.06, 0.38);                        // cheek riser
+  B(g, 0.058, 0.14, 0.03, MAT.dark, 0, -0.01, 0.48);                      // recoil pad
+  B(g, 0.02, 0.08, 0.02, MAT.poly, 0, -0.09, 0.28);                       // strut
+  const bolt = grp(g, 0.04, 0.03, -0.0); B(bolt, 0.03, 0.012, 0.014, MAT.steel, 0.012, 0, 0); B(bolt, 0.016, 0.016, 0.016, MAT.dark, 0.034, 0, 0);   // charging handle
+  const mag = grp(g, 0, -0.13, -0.12);
+  B(mag, 0.046, 0.1, 0.075, MAT.dark, 0, 0.0, 0); B(mag, 0.05, 0.012, 0.08, MAT.steel, 0, -0.056, 0); B(mag, 0.05, 0.012, 0.08, trim, 0, -0.01, 0);
+  const muzzle = grp(g, 0, 0.012, -1.32), eject = grp(g, 0.042, 0.02, -0.06);
+  return { group: g, muzzle, eject, mag, slide: bolt, slideTravel: 0.07, trim: [trim], ejectType: 'rifle', ejectOnFire: true };
+}
+
+// Shockwave Launcher: bulky energy launcher. Wide flared emitter bell, three coil rings with static emissive cores (no lights, no additive),
+// twin capacitor cells (the `mag`), top status strip, fixed stock. Muzzle 1.08 m.
+function buildShockCannon() {
+  const g = new THREE.Group(), trim = std('#ffffff', 0.3, 0.4, { emissive: '#ffffff', emissiveIntensity: 0.55 });
+  const core = std('#7dd3fc', 0.3, 0.3, { emissive: '#7dd3fc', emissiveIntensity: 1.0 });
+  B(g, 0.1, 0.13, 0.44, MAT.gun, 0, 0.02, -0.08);                         // body
+  B(g, 0.102, 0.012, 0.3, trim, 0, 0.086, -0.08);                         // rarity trim line
+  B(g, 0.058, 0.14, 0.07, MAT.poly, 0, -0.1, 0.04, 0.3);                  // grip
+  B(g, 0.014, 0.012, 0.1, MAT.poly, 0, -0.058, -0.1);                     // trigger guard
+  B(g, 0.01, 0.03, 0.012, MAT.dark, 0, -0.038, -0.075);                   // trigger
+  Cyl(g, 0.05, 0.4, MAT.steel, 0, 0.03, -0.5);                            // barrel housing
+  for (let i = 0; i < 3; i++) {
+    Cyl(g, 0.064, 0.04, MAT.dark, 0, 0.03, -0.4 - i * 0.14);              // coil ring
+    Cyl(g, 0.066, 0.012, core, 0, 0.03, -0.4 - i * 0.14);                 // glowing coil core
+  }
+  const bell = new THREE.Mesh(new THREE.CylinderGeometry(0.052, 0.098, 0.2, 14), MAT.dark);   // flared emitter (wide end forward)
+  bell.rotation.x = Math.PI / 2; bell.position.set(0, 0.03, -0.96); bell.castShadow = true; g.add(bell);
+  Cyl(g, 0.07, 0.012, core, 0, 0.03, -1.07);                              // emitter lip
+  B(g, 0.04, 0.012, 0.12, core, 0, 0.1, -0.12);                           // status strip
+  B(g, 0.05, 0.03, 0.2, MAT.dark, 0, 0.115, -0.3);                        // top housing
+  B(g, 0.06, 0.14, 0.26, MAT.poly, 0, 0.01, 0.34);                        // stock
+  B(g, 0.066, 0.15, 0.03, MAT.dark, 0, 0.01, 0.48);                       // butt pad
+  B(g, 0.03, 0.03, 0.18, core, 0, 0.01, 0.34);                            // vent strip
+  const mag = grp(g, 0, -0.14, -0.2);                                     // twin capacitor cells
+  for (const sx of [-1, 1]) { B(mag, 0.04, 0.1, 0.1, MAT.dark, sx * 0.03, 0, 0); B(mag, 0.042, 0.03, 0.102, core, sx * 0.03, -0.03, 0); }
+  B(mag, 0.1, 0.012, 0.104, MAT.steel, 0, -0.056, 0);
+  const muzzle = grp(g, 0, 0.03, -1.08), eject = grp(g, 0.05, 0.04, -0.05);
+  return { group: g, muzzle, eject, mag, trim: [trim], ejectType: 'small', ejectOnFire: false };
+}
+
+export const BUILDERS = {
+  pistol: buildPistol, ar: buildAR, shotgun: buildShotgun, smg: buildSMG, sniper: buildSniper, heavy_ar: buildHeavyAR, flintlock: buildFlintlock, railgun: buildRailgun,
+  burst_ar: buildBurstAR, auto_shotgun: buildAutoShotgun, double_barrel: buildDoubleBarrel, lmg: buildLMG, revolver: buildRevolver, drum_gun: buildDrumGun, dmr: buildDMR, shock_cannon: buildShockCannon,
+};
+const FLASH_SCALE = {
+  pistol: 0.4, ar: 0.55, shotgun: 0.75, smg: 0.42, sniper: 0.85, heavy_ar: 0.7, flintlock: 1.05, railgun: 0.6,
+  burst_ar: 0.5, auto_shotgun: 0.7, double_barrel: 0.95, lmg: 0.65, revolver: 0.8, drum_gun: 0.55, dmr: 0.6, shock_cannon: 1.0,
+};
+const FLASH_COLOR = { railgun: '#38bdf8', shock_cannon: '#7dd3fc' };   // everything else uses the warm default
 const ease = (x) => x * x * (3 - 2 * x);
 
 // ---------------------------------------------------------------- animation rig
@@ -299,7 +542,7 @@ export class WeaponRig {
     this.pumpBase = this.pump ? this.pump.position.z : 0;
     this.kick = 0; this.slideK = 0; this.flashT = 0;
     this.pumpT = -1; this.reloadT = -1; this.reloadDur = 1; this.drawT = 1; this.drawDur = 0.3; this.magDropped = false;
-    this.flashColor = id === 'railgun' ? '#38bdf8' : '#ffb347';
+    this.flashColor = FLASH_COLOR[id] ?? '#ffb347';
   }
   setRarityColor(hex) { for (const m of this.trim) { m.color.set(hex); m.emissive.set(hex); } }
   fire() {

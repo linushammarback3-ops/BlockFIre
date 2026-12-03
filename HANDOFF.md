@@ -1,6 +1,6 @@
-# Blockfire: Handoff Notes (state after Phase 8)
+# Blockfire: Handoff Notes (state after Phase 8 + TTK pass 2 / 16 weapons)
 
-Written so another dev/AI can continue with only this file and the code. Read sections 1-2 first, 4 for what Phase 4 added, **4b for Phase 6 (champion cosmetics)**, **4c for Phase 7 (multi-map)**, **4d for Phase 8 (Team Deathmatch)**, 9 before touching anything.
+Written so another dev/AI can continue with only this file and the code. Read sections 1-2 first, 4 for what Phase 4 added, **4b for Phase 6 (champion cosmetics)**, **4c for Phase 7 (multi-map)**, **4d for Phase 8 (Team Deathmatch)**, **4e for the TTK rebalance + 8 new weapon archetypes (current weapon numbers live there)**, 9 before touching anything.
 
 ## 1. What the project is
 Web-based 3D third-person **PvP-only** looter shooter. Blocky low-poly characters, detailed procedural weapons, medium-detail arena.
@@ -12,7 +12,7 @@ shared/ is imported by both sides (client reaches it at /shared/...). Server lis
 - shared/map.js          **Phase 7: `MAPS = { compound, symmetry }`** (boxes, ramps (dir 0..3), pads, spawns, lootCrates per map), `setActiveMap`, `getMap`, `MAP_ORDER`
 - shared/movement.js     Manual-bhop physics (client-predicted; server only sanity-checks movement)
 - shared/combat.js       Ray vs map/players, traceShot, resolveOrigin (shot-origin validation)
-- shared/weapons.js      WEAPONS (5), RARITY, getStats, spread/recoil, loadout, LOOT tables, CONSUMABLES, **MATCH constants, STREAK_LABELS**
+- shared/weapons.js      WEAPONS (**16**), RARITY, getStats, spread/recoil, loadout, LOOT tables, CONSUMABLES, **MATCH constants, STREAK_LABELS**
 - public/index.html      HUD + overlay + importmap (all CSS inline)
 - public/js/main.js      Client loop, input, camera, networking, HUD, prediction of shots, **round HUD / podium / compass / scope overlay**
 - public/js/world.js     Procedural textures, sky, animated jump pads
@@ -50,6 +50,7 @@ startingLoadout() = [Common pistol, null, null]; slots may be null (empty hands,
 ## 4. Phase 4: what was built and how it works
 
 ### 4.1 Weapons (shared/weapons.js + public/js/weapons.js)
+**NOTE: the damage / rarity numbers in this Phase 4 table are historical. The TTK pass in section 4e lowered every base damage and compressed the rarity multipliers; use 4e for current stats.**
 | | dmg | head x | cooldown | mag/reserve | reload | spread base/move/air | falloff start-end (min) | range | ADS fov | notes |
 |---|---|---|---|---|---|---|---|---|---|---|
 | pistol | 24 | 2.0 | 0.16 | 12/60 | 1.0 | .12/.9/1.6 | 25-70 (.6) | 220 | 62 | unchanged |
@@ -58,7 +59,7 @@ startingLoadout() = [Common pistol, null, null]; slots may be null (empty hands,
 | **smg** | 15 | 1.4 | **0.06** (~1000 RPM, 250 DPS vs AR 207) | 30/120 | **1.35** | **.30 / .55 / .90** (perShot .12, max 1.2) | **14-48 (.30)** steep | 160 | 62 | auto, tracer #9be7ff. Air spread at 16 m/s is only ~2.0 deg (AR 6.2) = made for b-hopping. 15 -> 10 -> 5 dmg at 10/30/100 m |
 | **sniper** | **72** | **2.5** (head 180, kills through full 100 HP + 50 shield on every rarity) | **1.3** | 5/20 | 2.6 | .25 / 3.5 / 5.0 | 80-220 (.85) | **400** | **22** | semi-auto bolt, `scope: true`, `pump: true`, tracer #a8f0ff. Scoped+still ~0.13 deg; moving at 8 m/s unscoped ~3.5 deg |
 Names: "Submachine Gun", "Marksman Rifle". Rarity multipliers apply as before (Rare sniper body 83, Epic 94, Legendary 108).
-**LOOT.weaponWeights = { pistol 22, ar 28, shotgun 22, smg 18, sniper 10 }** (sum 100; sniper is the rarest archetype). Verified by 20k-roll sampling.
+**LOOT.weaponWeights**: the Phase 4 table (pistol 22, ar 28, shotgun 22, smg 18, sniper 10) is historical; see 4e for the current 16-weapon table (sum 100).
 **Stat flags used by client:** `scope` (sniper only) -> scope camera/overlay; `pump` -> plays a cycle sound after each shot (shotgun pump, sniper bolt via `cycleSfx` in main.js, local and remote).
 **Models** (public/js/weapons.js `buildSMG`, `buildSniper`, registered in `BUILDERS`): same builder contract as the old three, origin = right-hand grip, barrel -Z, returns `{ group, muzzle, eject, mag, slide|pump, slideTravel|pumpTravel, trim:[mats], ejectType, ejectOnFire }`. SMG: vented shroud, vertical foregrip, folding wire stock, long straight mag, mini red-dot, visible bolt. Sniper: long fluted barrel + brake, scope (tube/bell/eyepiece/turrets/rings/glass lens), cheek-riser stock, folded bipod, side bolt handle (**reuses the shotgun `pump` animation slot as the bolt**; ejects a brass 'rifle' casing mid-cycle), box mag. Rarity trim strips are in `trim[]` as before. Flash size per weapon is in `FLASH_SCALE`.
 
@@ -137,6 +138,41 @@ Authored for the (+x,+z) quadrant only: `box/ramp/pad/spawn/crate` mirror into 4
 ### Tests (suites 8 + 9; 2 and 5 extended)
 **tdm-server** (real server, `BF_MODE=tdm`, `MATCH.tdmKillLimit` lowered to 3): balance on join/leave, tie-break by score, friendly fire (pass-through, no hit/hurt/knockback), compound farthest-from-enemies spawns (teammate on the best spawn ignored), team win by kills / time / draw, podium + champion, mode vote (tie keeps mode, invalid ids), symmetry team bases, FFA round restores friendly fire, snake draft, disconnect rebalance. **tdm-hud** (vm + fake DOM running the real main.js regions): team strip, leader line, Tab grouping, podium, map+mode vote + keys, `applyTeams/syncTeams`, no-light/additive invariant. **hud** now also loads the Phase 8 team helpers (`teamById, teamScores, isTdm, myTeam, isTeammate`) and `TEAMS`. **character**: `setTeam`. The three stub's materials now track `color.hex/k` and Sprite has `isSprite`.
 
+## 4e. TTK pass 2: ~40 % longer time-to-kill + 8 new weapon archetypes (16 weapons total)
+Only `shared/weapons.js`, `public/js/weapons.js`, `public/js/audio.js` (+ two assertions in tests/combat-inventory.test.mjs, see Tests) changed. No server / main.js / loot.js / character.js edit was needed: new weapons are picked up through `WEAPONS`, `BUILDERS`, `LOOT.weaponWeights` and the `SFX.shot` branch.
+### Rarity (compressed)
+`RARITY` dmg multipliers are now **common 1.0, rare 1.07, epic 1.14, legendary 1.22** (rate / recoil / mag multipliers unchanged: rate 1.0/1.10/1.15/1.20, recoil 1.0/0.9/0.8/0.7, mag 1.0/1.0/1.25/1.4). Players still have 100 HP + 50 shield = **150 EHP**.
+### Rebalanced existing weapons (Common base values)
+| | old dmg | **new dmg** | head x | cooldown | body shots to kill | notes |
+|---|---|---|---|---|---|---|
+| pistol | 24 | **19** | 2.0 | 0.16 -> **0.21** | 8 | headshot **38** (4 headshots = 152 >= 150, server tests rely on this) |
+| ar | 19 | **14** | 1.8 | 0.125 | 11 | |
+| shotgun | 11 x8 | **9 x8** | 1.5 | 0.85 | 3 (2 at point blank = 144, falls just short) | |
+| smg | 15 | **11** | 1.4 | 0.06 | 14 | |
+| sniper | 72 | **56.5** | 2.5 | 1.3 | 3 | Common headshot **141** (does not one-tap); **Rare+ headshot 151 / 161 / 172** (one-tap on a full 150 EHP target) |
+| heavy_ar | 34 | **26** | 2.0 | 0.24 -> **0.26** | 6 | |
+| flintlock | 65 | **48** | 2.0 | 0.4 | 4 | selfKnockback 18 unchanged |
+| railgun | 55 | **42** | 1.8 | 1.1 | 4 | targetKnockback 22 unchanged |
+### New archetypes (Common base values; all use the existing schema, none needs `pump`)
+| id | name | auto | dmg (x pellets) | head x | cooldown | mag/reserve | reload | spread base/move/air (perShot, max) | falloff start-end (min) | range | ADS fov | extras |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| burst_ar | Burst Rifle | no | 17 | 1.9 | 0.14 | 24/96 | 1.9 | **.22** / 2.0 / 3.2 (.3, 2.0) | 35-100 (.7) | 280 | **50** | tap-fire precision rifle, tracer #c4f542 |
+| auto_shotgun | Tactical Shotgun | **yes** | 5.5 x8 | 1.4 | 0.32 | 8/40 | 2.4 (box mag, no `reloadPerShell`) | **4.2** / 1.0 / 2.0 (.15, .8) | 6-24 (.2) | 70 | 66 | full-auto CQC |
+| double_barrel | Double-Barrel | no | 9 x**10** | 1.5 | **0.25** | **2**/20 | **2.3** | **5.2** / 1.2 / 2.2 | **6-18** (.15) | 60 | 68 | `selfKnockback: 6`, recoil 7 deg |
+| lmg | Light Machine Gun | **yes** | 13 | 1.5 | 0.1 | **70**/140 | **3.4** | .9 / **4.0** / 5.0 (.28, 3.5) | 28-95 (.6) | 280 | 56 | `draw` **0.65**, `lmgPattern` steady vertical climb |
+| revolver | Hand Cannon | no | 38 | **2.2** (head 84) | **0.48** | 6/36 | 2.2 | **.08** / 1.6 / 2.4 (.9, 2.5) | 30-80 (.65) | 240 | 60 | recoil 3.6 deg |
+| drum_gun | Drum Gun | **yes** | 11 | **1.35** | **0.09** | **45**/135 | 2.7 | 1.0 / 2.2 / 3.4 (.4, **4.5**) | 18-60 (.45) | 200 | 58 | `drumPattern` |
+| dmr | Scout DMR | no | 38 | 2.0 (head 76) | **0.34** | **10**/40 | 2.2 | .3 / 4.2 / 5.5 (1.1, 3.0): blooms fast, poor hipfire | 70-200 (.9) | 380 | **38** | `scope: false` (no scope overlay), 4 body / 2 head shots |
+| shock_cannon | Shockwave Launcher | no | 30 | 1.3 | **0.9** | **2**/12 | 2.4 | .3 / 1.0 / 1.6 | 25-90 (.6) | 180 | 58 | **`targetKnockback: 28`, `selfKnockback: 14`** |
+### Loot table (sum = 100, 16 weapons)
+`LOOT.weaponWeights = { pistol 9, ar 11, shotgun 7, smg 8, sniper 4, heavy_ar 5, flintlock 4, railgun 3, burst_ar 8, auto_shotgun 6, double_barrel 5, lmg 6, revolver 7, drum_gun 7, dmr 6, shock_cannon 4 }`. Rarest: railgun, then sniper / flintlock / shock_cannon.
+### Models (public/js/weapons.js, `buildBurstAR` .. `buildShockCannon`, all registered in `BUILDERS` + `FLASH_SCALE`)
+Same contract as 4.1: origin = right-hand grip, barrel -Z, return `{ group, muzzle, eject, mag, slide?, slideTravel?, trim:[trimMat], ejectType, ejectOnFire }`. Muzzle distance from the grip (limit 1.43): burst_ar 1.02, auto_shotgun 0.86, double_barrel 0.90, lmg 1.28, revolver 0.66, drum_gun 0.94, dmr 1.32, shock_cannon 1.08. **Zero new PointLights, zero additive meshes**; only `MAT` + per-weapon static emissive materials (shock_cannon core) and the shared `SHELL_GEO` casings. Rig quirks: double_barrel has `mag: null` + `shellProp` (reload reuses the shotgun shell-loading animation; no casing on fire); revolver's `mag` is the cylinder (it swings away on reload) and its hammer is the `slide`; drum_gun's `mag` is a round drum (cylinder with its axis along X). New `FLASH_COLOR` map (railgun + shock_cannon cyan, everything else warm).
+### Audio (public/js/audio.js)
+New `SFX.shot` branches (procedural, `noise` + `tone`): burst_ar crisp crack, auto_shotgun boxy blast, double_barrel huge boom, lmg thumping chug, revolver crack + rolling boom, drum_gun mid rattle, dmr firm report, shock_cannon descending energy whump.
+### Tests
+`npm test` passes (rig suite iterates all 16 `WEAPONS` / `BUILDERS`). **tests/combat-inventory.test.mjs** had hardcoded 48-dmg pistol headshots (3 headshots = 144): updated to the new 38-dmg headshots (3 headshots = 114, B left at 36 HP, assist share 76 %, 2 + 2 shots = 76 / 76, medkit test expects hp < 40). server-rounds and tdm-server needed no edit (4 pistol headshots = 152 still kill).
+
 ## 5. Protocol (server <-> client)
 Phase 8 additions: client->server `voteMode{id}`; server->client `teamScores{red,blue}`, `myModeVote(id)`, `team` on init.players/playerJoined/scores rows, `mapVotes` carries mode fields (see 4d).
 Client -> server: join, state(30 Hz), fire{o,d,seed,t,ads}, reload, switch{slot}, interact{k:'crate'|'loot', id}, dropWeapon, unstuck, timeSync(ack), ping. (unchanged)
@@ -151,7 +187,7 @@ Movement is still client-predicted with speed/bounds sanity checks; only combat,
 - Maps: add one in shared/map.js (`MAPS`), it joins rotation/voting automatically (MAP_ORDER = key order). Symmetry layout numbers are in `buildSymmetry`; keep crates >= 3 m from edges and re-run `npm test` (walk-connectivity + spawn/crate validity tests).
 - Round length / kill limit / intermission / multi window: shared/weapons.js `MATCH`.
 - Streak thresholds: server `streakTier()`; labels: shared `STREAK_LABELS`; banner CSS: `#streak` in index.html.
-- Weapon stats: shared/weapons.js `WEAPONS` (+ `smgPattern` recoil); spawn odds: `LOOT.weaponWeights` / `rarityWeights`.
+- Weapon stats: shared/weapons.js `WEAPONS` (+ `smgPattern` / `lmgPattern` / `drumPattern` recoil); spawn odds: `LOOT.weaponWeights` (must sum to 100) / `rarityWeights`; rarity damage: `RARITY` (see 4e).
 - Scope look: `#scope` CSS (lens radius = 33 vmin); scope threshold `0.82` in `updateScopeOverlay`; camera blend `0.97` in `updateCamera`.
 - Chime range/cooldown: `lootSpawn` handler (45 m, 400 ms); sounds: audio.js `rare`.
 - Compass window `half = 90` in `drawCompass`.
@@ -164,7 +200,7 @@ Run `npm test` (no install needed; uses tests/stubs). Suites:
 4. **combat-inventory**: loot / heal / inventory flow on the real server.
 5. **character** (Phase 6): `createCharacter` against stub three: crown absent until needed, 6 meshes / 1 group, no PointLight, no additive/transparent material, `setDead` hides + respawn restores, `setChampion(false)` hides, reuse instead of re-allocation, shared geometry/material, spin.
 Phase 6 additions to existing suites: **server-rounds** asserts champion null at start, set to the round-1 winner in roundEnd / scores / snapshot / late-join init / playerJoined, kept into round 2, transferred to the round-2 winner, cleared when the champion leaves, and null after a draw (the stub socket.io now stores the latest volatile snapshot in `io.lastSnapshot`); **hud** asserts the `#rchamp` badge (shown on a win, hidden on a draw), the podium badge only on 1st place, and `applyChampion` logic (extracted from main.js into a vm).
-3. **rig**: builds all 5 WeaponRigs against stub three, runs draw/fire/reload animation ticks and checks muzzle/eject/trim/mag and casing type (sniper = 'rifle').
+3. **rig**: builds all 16 WeaponRigs against stub three, runs draw/fire/reload animation ticks and checks muzzle/eject/trim/mag and casing type (sniper = 'rifle').
 Also: `node --check` on every .js file in server/, shared/, public/js/, tests/.
 **NOT done (no browser/GPU in the build environment): a real browser playtest of Phase 4.** Unverified by eye: SMG/sniper model proportions and how they sit in the character's hands, scope overlay look, scoped camera feel, compass legibility, podium styling, banner animation. Do this first (section 8).
 
@@ -174,7 +210,7 @@ Phase 5 candidates:
 - Server-authoritative movement (input replay + reconciliation) so speed hacks are impossible (clients are still trusted within limits).
 - Match flow extras: lobby / name persistence, warm-up, map vote, per-round MVP stats, shared-win handling for exact ties, scoreboard column for streak.
 - Sniper polish: scope sway/breath hold, scope glint warning for other players, thicker/longer tracer, penetration.
-- More consumables, armor regen, throwables, a 6th archetype (DMR/LMG) via the recipe below.
+- More consumables, armor regen, throwables, more archetypes via the recipe below (DMR / LMG already exist, see 4e).
 - Crate respawn timers / open state on the compass (currently only closed crates are shown).
 - Angled surf ramps and verticality (needs collision work, gotcha 5). Snapshot-buffer interpolation, bandwidth reduction, anti-cheat on fire.
 
@@ -197,6 +233,7 @@ Phase 5 candidates:
 13. **(Phase 4)** During intermission players can still move and respawn; only shooting, looting and dropping are blocked. A player who is dead when the round ends is respawned by the reset.
 14. **(Phase 4)** `wstats()` in main.js is memoised per `id:rarity`; never mutate the returned object.
 15. **(Phase 4)** Pistol mag is 12: scripted tests need `reload` between kills.
+21. **(TTK pass)** Common pistol headshot is 38 (19 x 2.0): scripted tests need 4 headshots to kill 150 EHP (152). Keep pistol damage x headMult >= 37.5 or server-rounds / tdm-server break. Sniper Common headshot is 141 on purpose; Rare+ must stay > 150.
 
 19. **(Phase 8)** Anything new the Phase 4 HUD block of main.js uses must be mocked in tests/hud.test.mjs AND tests/tdm-hud.test.mjs; both now slice the "Phase 8 team helpers" region out of main.js, so keep that region self-contained (it may only use `round`, `myId`).
 20. **(Phase 8)** Teams are decided server-side only; the client derives them from `scores` rows (1 Hz + every kill), so a rebalance shows up within a second. There is no browser playtest of TDM yet: check team tint on torso/arms/legs/nameplate, the HUD strip, Tab grouping and podium by eye (two windows, `BF_MODE=tdm npm start`).

@@ -150,7 +150,12 @@ function setupTeams() {
 function resetLife(p) {
   p.hp = MAX_HP; p.shield = MAX_SHIELD; p.dead = false;
   p.weapons = startingLoadout(); p.slot = 0; p.heal = null; p.dmgLog = [];
-  p.reloadEnd = 0; p.nextFire = 0; p.burst = 0; p.lastShot = 0; p.nextHeal = 0;
+  p.reloadEnd = 0; p.nextFire = 0; p.burst = 0; p.lastShot = 0; p.nextHeal = 0; p.burstLeft = 0; p.volleyEnd = 0;
+}
+// True burst fire: abandoning a volley (switch / reload / pickup / drop) must not skip the volley cooldown.
+function cancelBurst(p) {
+  if (p.burstLeft > 0) p.nextFire = Math.max(p.nextFire, p.volleyEnd || 0);
+  p.burstLeft = 0;
 }
 
 function placePlayer(p, s) {
@@ -281,6 +286,7 @@ function pickupWeapon(p, l) {
     dropAt(p, old, DROP_TTL_MS);
   } else removeLoot(l);
   p.weapons[slot] = { ...l.w };
+  cancelBurst(p);
   p.slot = slot; p.reloadEnd = 0; p.burst = 0;
   const st = getStats(l.w.id, l.w.rarity);
   p.nextFire = Math.max(p.nextFire, now() + st.draw * 1000);
@@ -291,6 +297,7 @@ function pickupWeapon(p, l) {
 function dropCurrent(p) {
   const w = curW(p);
   if (p.dead || !w || !isLive()) return;
+  cancelBurst(p);
   p.weapons[p.slot] = null; p.reloadEnd = 0; p.burst = 0;
   const next = p.weapons.findIndex((x) => x);
   if (next >= 0) p.slot = next;
@@ -490,8 +497,22 @@ function handleFire(socket, p, d) {
   const sync = () => socket.emit('ammo', { slot: p.slot, mag: W.mag, reserve: W.reserve });
   if (p.reloadEnd) return sync();                        // can't fire mid-reload
   if (W.mag <= 0) return sync();
-  if (t + FIRE_SLACK_MS < p.nextFire) return;            // fire-rate cap (semi/auto/pump cooldown)
-  p.nextFire = Math.max(p.nextFire, t - FIRE_SLACK_MS) + st.cooldown * 1000;
+  if (p.burstLeft > 0 && !(st.burstCount > 1)) p.burstLeft = 0;
+  if (p.burstLeft > 0 && t > p.nextFire + 400) { p.burstLeft = 0; p.nextFire = Math.max(p.nextFire, p.volleyEnd || 0); }   // abandoned volley: fresh trigger pull, full cooldown
+  if (t + FIRE_SLACK_MS < p.nextFire) return;            // fire-rate cap (semi/auto/pump cooldown; mid-volley = burstDelay)
+  const base = Math.max(p.nextFire, t - FIRE_SLACK_MS);
+  if (st.burstCount > 1) {
+    const bd = st.burstDelay * 1000;
+    if (p.burstLeft > 0) {                               // follow-up shot of a volley
+      p.burstLeft--;
+      if (W.mag <= 1) p.burstLeft = 0;                   // this shot empties the mag: volley ends
+      p.nextFire = p.burstLeft > 0 ? base + bd : Math.max(base, p.volleyEnd || 0);
+    } else {                                             // shot 1: the full volley cooldown was enforced above (nextFire = volleyEnd)
+      p.volleyEnd = base + st.cooldown * 1000;           // next volley may start this long after the START of this one
+      p.burstLeft = W.mag > 1 ? st.burstCount - 1 : 0;
+      p.nextFire = p.burstLeft > 0 ? base + bd : p.volleyEnd;
+    }
+  } else p.nextFire = base + st.cooldown * 1000;
   W.mag--;
 
   if (t - p.lastShot > st.burstReset * 1000) p.burst = 0;
@@ -676,6 +697,7 @@ io.on('connection', (socket) => {
     if (!W) return;
     const st = getStats(W.id, W.rarity);
     if (W.mag >= st.mag || W.reserve <= 0) return;
+    cancelBurst(p);
     p.reloadEnd = now() + reloadTime(st, W.mag) * 1000;
     p.reloadSlot = p.slot;
     socket.broadcast.emit('reloadStart', { id: p.id });
@@ -685,6 +707,7 @@ io.on('connection', (socket) => {
     const p = players.get(socket.id);
     const slot = d && d.slot | 0;
     if (!p || p.dead || slot < 0 || slot > 2 || slot === p.slot || !p.weapons[slot]) return;
+    cancelBurst(p);
     p.slot = slot; p.reloadEnd = 0; p.burst = 0;
     const st = getStats(p.weapons[slot].id, p.weapons[slot].rarity);
     p.nextFire = Math.max(p.nextFire, now() + st.draw * 1000);

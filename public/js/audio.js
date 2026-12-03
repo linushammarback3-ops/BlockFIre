@@ -37,6 +37,14 @@ export const SFX = {
     else if (id === 'flintlock') { noise(1.0 * vol, 0.55, 700, 0.4, 'lowpass', 0.6); noise(0.7 * vol, 0.09, 3200, 0.8); tone(1.0 * vol, 90, 22, 0.5, 'triangle'); tone(0.6 * vol, 160, 35, 0.3, 'sawtooth'); }   // cannon-like crack + boom
     else if (id === 'railgun') { tone(0.55 * vol, 2600, 380, 0.16, 'sawtooth'); tone(0.35 * vol, 1400, 3200, 0.1, 'square'); noise(0.45 * vol, 0.12, 5000, 1.2, 'highpass'); tone(0.95 * vol, 85, 26, 0.35, 'sine'); }   // electric discharge + bass thump
     else if (id === 'sniper') { noise(1.0 * vol, 0.4, 1300, 0.5); tone(0.9 * vol, 200, 28, 0.42, 'sawtooth'); tone(0.5 * vol, 90, 30, 0.5, 'triangle'); }   // loud crack + boom
+    else if (id === 'burst_ar') { noise(0.75 * vol, 0.1, 2800, 0.9); tone(0.5 * vol, 200, 65, 0.09, 'sawtooth'); noise(0.3 * vol, 0.04, 5200, 1.2, 'highpass'); }   // crisp, tight crack
+    else if (id === 'auto_shotgun') { noise(0.9 * vol, 0.2, 1000, 0.5, 'lowpass', 0.4); noise(0.5 * vol, 0.06, 2600, 0.8); tone(0.7 * vol, 130, 40, 0.16, 'square'); }   // snappy, boxy blast
+    else if (id === 'double_barrel') { noise(1.0 * vol, 0.45, 650, 0.4, 'lowpass', 0.6); noise(0.8 * vol, 0.1, 2000, 0.7); tone(1.0 * vol, 95, 24, 0.4, 'triangle'); tone(0.55 * vol, 60, 22, 0.45, 'sine'); }   // huge two-barrel boom
+    else if (id === 'lmg') { noise(0.85 * vol, 0.14, 1400, 0.6); tone(0.7 * vol, 100, 38, 0.13, 'sawtooth'); tone(0.4 * vol, 60, 30, 0.16, 'triangle'); }   // thumping belt-fed chug
+    else if (id === 'revolver') { noise(1.0 * vol, 0.3, 1500, 0.6); noise(0.5 * vol, 0.05, 3600, 1.0, 'highpass'); tone(0.9 * vol, 150, 30, 0.3, 'triangle'); tone(0.4 * vol, 80, 26, 0.34, 'sine'); }   // sharp crack + rolling boom
+    else if (id === 'drum_gun') { noise(0.6 * vol, 0.08, 2000, 0.7); tone(0.5 * vol, 155, 50, 0.08, 'sawtooth'); tone(0.25 * vol, 320, 120, 0.05, 'square'); }   // mid-pitched rattle
+    else if (id === 'dmr') { noise(0.9 * vol, 0.22, 1900, 0.6); noise(0.4 * vol, 0.08, 4200, 1.0, 'highpass'); tone(0.75 * vol, 230, 35, 0.24, 'sawtooth'); }   // firm marksman report
+    else if (id === 'shock_cannon') { tone(0.6 * vol, 500, 70, 0.3, 'sawtooth'); tone(0.3 * vol, 1800, 300, 0.14, 'square'); noise(0.7 * vol, 0.2, 300, 0.7, 'lowpass', 0.4); tone(0.5 * vol, 160, 24, 0.4, 'sine'); }   // descending energy whump
     else { noise(1.0 * vol, 0.32, 900, 0.5, 'lowpass', 0.5); tone(0.9 * vol, 110, 30, 0.28, 'triangle'); }
   },
   pump(vol = 1) { noise(0.4 * vol, 0.07, 1200, 3); setTimeout(() => noise(0.45 * vol, 0.08, 800, 3), 130); },
