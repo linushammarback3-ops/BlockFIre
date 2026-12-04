@@ -16,6 +16,13 @@ function buildConsumable(type) {
     box(g, 0.5, 0.34, 0.36, std('#f1f5f9', 0.1, 0.6));
     box(g, 0.34, 0.07, 0.38, em, 0, 0.0, 0); box(g, 0.1, 0.07, 0.38, em, 0, 0.0, 0);
     box(g, 0.1, 0.36, 0.1, em, 0, 0, 0.19); box(g, 0.34, 0.1, 0.1, em, 0, 0, 0.19);
+  } else if (type === 'grenade') {                                       // frag grenade: olive body, steel neck + fuse cap, pull-ring, safety spoon
+    const olive = std('#4b5a2a', 0.3, 0.6), steel = std('#8a8f98', 0.8, 0.3);
+    const body = new THREE.Mesh(new THREE.SphereGeometry(0.17, 14, 10), olive); body.scale.y = 1.12; body.castShadow = true; g.add(body);
+    const neck = new THREE.Mesh(new THREE.CylinderGeometry(0.06, 0.07, 0.07, 10), steel); neck.position.y = 0.21; g.add(neck);
+    const band = new THREE.Mesh(new THREE.CylinderGeometry(0.176, 0.176, 0.03, 14), em); band.position.y = 0.0; g.add(band);          // lime marker band
+    const spoon = box(g, 0.03, 0.2, 0.05, steel, 0.09, 0.12, 0); spoon.rotation.z = -0.35;                                              // safety lever (spoon)
+    const ring = new THREE.Mesh(new THREE.CylinderGeometry(0.045, 0.045, 0.012, 12), steel); ring.position.set(-0.07, 0.25, 0); ring.rotation.z = Math.PI / 2; g.add(ring);   // pull ring (flat disc)
   } else if (type === 'ammo') {
     box(g, 0.55, 0.3, 0.35, std('#4b5320', 0.3, 0.7));
     box(g, 0.57, 0.06, 0.37, em, 0, 0.1, 0);
@@ -120,7 +127,7 @@ export class Loot {
     it.ring.scale.setScalar(1 + 0.1 * Math.sin(t * 3 + it.data.id));
   }
 
-  // The thing the player would interact with right now, or null. Weapons and crates only (consumables are auto-picked up).
+  // The thing the player would interact with right now, or null. Crates, weapons, heals and frag grenades (ammo packs are auto-picked up).
   nearest(px, py, pz, reachCrate = 3.0, reachItem = 2.6) {
     let best = null, bd = Infinity;
     for (const c of this.crates.values()) {
@@ -129,7 +136,7 @@ export class Loot {
       if (d < reachCrate && Math.abs(py - c.data.y) < 2.5 && d < bd) { bd = d; best = { k: 'crate', id: c.data.id, data: c.data }; }
     }
     for (const it of this.items.values()) {
-      if (it.data.kind === 'item' && it.data.type === 'ammo') continue;
+      if (it.data.kind === 'item' && it.data.type === 'ammo') continue;      // ammo packs are auto-picked up; everything else (weapons, heals, frag grenades) gets the E prompt
       const d = Math.hypot(px - it.data.x, pz - it.data.z);
       if (d < reachItem && Math.abs(py - it.data.y) < 2.5 && d < bd - 0.01) { bd = d; best = { k: 'loot', id: it.data.id, data: it.data }; }
     }

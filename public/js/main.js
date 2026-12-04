@@ -60,6 +60,7 @@ let hp = 100, shield = 50, dead = false, deathUntil = 0, deathAngle = 0, deathPo
 let inv = [null, null, null], slot = 0, healSlot = null;
 let lastWheel = 0;
 let nextFire = 0, reloadEnd = 0, burst = 0, lastShotAt = 0, shotIdx = 0, lastEmptyClick = 0;
+let grenades = 0, lastThrowAt = 0;   // frag grenade stack (server-authoritative, mirrored from the `grenades` event) + client-side throw throttle
 let burstLeft = 0, burstNextAt = 0;   // true burst fire: follow-up shots still queued in the current volley + when the next one is due
 const _ws = new Map();                                // memoised: stats are immutable and read every frame
 const wstats = (w) => { const k = w.id + ':' + w.rarity; let st = _ws.get(k); if (!st) { st = getStats(w.id, w.rarity); _ws.set(k, st); } return st; };
@@ -100,6 +101,7 @@ const input = createInput(settings, {
     else if (a === 'heal') { if (!mapVoteKey(3)) socket.emit('useHeal'); }      // Phase 8: on the podium, 3/4 vote for the next mode (after the maps)
     else if (a === 'interact') interact();
     else if (a === 'drop') socket.emit('dropWeapon');
+    else if (a === 'grenade') throwGrenadeKey();
   },
   release(a) {
     if (a === 'scoreboard') $('score').style.display = 'none';
@@ -249,9 +251,9 @@ function applyLoadout(weapons, s) {
   buildHotbar(); updateHud();
 }
 
-socket.on('init', ({ id, spawn, players, weapons, slot: s, hp: h, shield: sh, heal, serverTime, crates, loot: lootList, round: rinfo, champion, mapId: mapId0 }) => {
+socket.on('init', ({ id, spawn, players, weapons, slot: s, hp: h, shield: sh, heal, grenades: g0, serverTime, crates, loot: lootList, round: rinfo, champion, mapId: mapId0 }) => {
   myId = id;
-  healSlot = heal || null;
+  healSlot = heal || null; grenades = g0 | 0;
   const mine = players.find((p) => p.id === id);
   myChar = createCharacter(mine.color, null, fx);
   scene.add(myChar.group);
@@ -373,7 +375,7 @@ function addKillFeed(kname, vname, w, head, assist, mine, kteam = null, vteam = 
   const add = (tag, cls, text) => { const e = document.createElement(tag); if (cls) e.className = cls; e.textContent = text; row.appendChild(e); return e; };
   const tint = (el, t) => { if (t && TEAMS[t]) el.style.color = TEAMS[t].color; };     // Phase 8: names in team colours
   tint(add('span', '', kname), kteam);
-  add('span', 'w', w ? (getStats(w)?.name || String(w)) : '');
+  add('span', 'w', w ? weaponName(w) : '');
   if (head) add('span', 'hs', 'HS');
   tint(add('span', '', vname), vteam);
   if (assist && assist.name) add('span', 'w', `+ ${assist.name}`);
@@ -395,6 +397,27 @@ socket.on('kill', ({ killer, victim, kname, vname, w, head, assist, assists, kte
   const mine = (assists || []).find((a) => a.id === myId);
   if (mine) killPop(`KILL ASSIST (+${mine.dmg})`);
 });
+// --- explosives: frag grenades + rockets (server-authoritative; the client only renders) ---
+const weaponName = (id) => WEAPONS[id]?.name ?? CONSUMABLES[id]?.name ?? String(id);     // kill feed / death screen: 'grenade' is not a WEAPONS entry
+socket.on('grenades', ({ n }) => { grenades = n | 0; buildHotbar(); });
+socket.on('projSpawn', (d) => {
+  fx.spawnProj(d);
+  if (d.kind === 'grenade') { const dist = Math.hypot(d.x - camera.position.x, d.y - camera.position.y, d.z - camera.position.z); SFX.throw(Math.max(0.1, 1 - dist / 60)); }
+});
+socket.on('projPos', (list) => fx.projPos(list));
+socket.on('projExplode', (d) => {
+  fx.explodeProj(d);
+  if (d.radius > 0) SFX.explode(Math.max(0.08, 1 - Math.hypot(d.x - camera.position.x, d.y - camera.position.y, d.z - camera.position.z) / 140));
+});
+// G: throw a frag grenade along the crosshair. The server validates the stack, the 800 ms cooldown and the round state, then spawns it.
+function throwGrenadeKey() {
+  const now = performance.now();
+  if (!joined || dead || grenades <= 0 || !roundLive() || isGg() || now - lastThrowAt < 800) return;
+  lastThrowAt = now;
+  const vy = yaw + rc.y, vp = Math.max(-1.35, Math.min(1.35, pitch + rc.p)), cp = Math.cos(vp);
+  socket.emit('throwGrenade', { d: [-Math.sin(vy) * cp, Math.sin(vp), -Math.cos(vy) * cp] });
+}
+
 // --- loot (server-synced) ---
 socket.on('crateState', ({ id, open }) => {
   loot.setCrateOpen(id, open);
@@ -428,12 +451,12 @@ socket.on('died', ({ byName, w, respawnIn, x, y, z }) => {
   deathUntil = performance.now() + respawnIn; deathPos = { x, y, z }; deathAngle = yaw;
   me.x = x; me.y = y; me.z = z; me.vx = me.vy = me.vz = 0;
   reloadEnd = 0; myChar.cancelReload(); myChar.setDead(true); myChar.group.visible = true;
-  $('dby').textContent = `by ${byName} — ${getStats(w).name}`;
+  $('dby').textContent = `by ${byName} — ${weaponName(w)}`;
   $('death').style.display = 'block'; $('reload').style.display = 'none'; $('prompt').style.display = 'none';
 });
-socket.on('respawn', ({ x, y, z, epoch: e, hp: h, shield: s, weapons, slot: sl, heal }) => {
+socket.on('respawn', ({ x, y, z, epoch: e, hp: h, shield: s, weapons, slot: sl, heal, grenades: g0 }) => {
   teleportTo(x, y, z, e);
-  dead = false; hp = h; shield = s; healSlot = heal || null; pitch = 0; rc.p = rc.y = rcT.p = rcT.y = 0;
+  dead = false; hp = h; shield = s; healSlot = heal || null; grenades = g0 | 0; pitch = 0; rc.p = rc.y = rcT.p = rcT.y = 0;
   myChar.setDead(false);
   applyLoadout(weapons, sl);
   if (myChar.weaponRig) myChar.weaponRig.draw(0.4);
@@ -441,8 +464,9 @@ socket.on('respawn', ({ x, y, z, epoch: e, hp: h, shield: s, weapons, slot: sl, 
 });
 
 // --- Phase 4: rounds + streak banners ---
-socket.on('roundEnd', (info) => { applyRound(info); applyChampion(info.champion); applyTeams(); SFX.roundEnd(); });
+socket.on('roundEnd', (info) => { fx.clearProjs(); applyRound(info); applyChampion(info.champion); applyTeams(); SFX.roundEnd(); });
 socket.on('roundStart', (info) => {
+  fx.clearProjs(); grenades = 0; buildHotbar();                      // in-flight grenades / rockets and the grenade stack never carry over
   const switched = applyMap(info.mapId);                             // Phase 7: new arena? (sent before the respawn teleport)
   if (switched && info.crates) info.crates.forEach((c) => loot.addCrate(c));
   myMapVote = null; myModeVote = null;
@@ -610,7 +634,7 @@ function tryFire(now) {
   const spread = spreadDeg(st, { speed: Math.hypot(me.vx, me.vz), grounded: me.grounded, crouch: me.crouch, burst, ads });
   burst++;
 
-  for (let i = 0; i < st.pellets; i++) {
+  for (let i = 0; i < (st.projectile ? 0 : st.pellets); i++) {         // RPG: no hitscan tracer, the server spawns a physical rocket (`projSpawn`)
     const d = spreadDir(f, spread, seed, i);
     const h = traceShot(o, d, st.range, targets);
     const e = [o[0] + d[0] * h.t, o[1] + d[1] * h.t, o[2] + d[2] * h.t];
@@ -721,6 +745,10 @@ function buildHotbar() {
   if (healSlot) { const c = CONSUMABLES[healSlot.type]; hd.style.borderColor = c.color; hd.innerHTML = `<b>4/Q</b>${c.name} ×${healSlot.n}`; }
   else hd.innerHTML = `<b>4/Q</b>heal`;
   hb.appendChild(hd);
+  if (grenades > 0) {                                                   // frag stack: only shown while holding some
+    const gd = document.createElement('div'); gd.className = 'slot'; gd.style.borderColor = CONSUMABLES.grenade.color;
+    gd.innerHTML = `<b>G</b>Frag ×${grenades}`; hb.appendChild(gd);
+  }
 }
 
 function updateHud() {

@@ -45,8 +45,14 @@ export const SFX = {
     else if (id === 'drum_gun') { noise(0.6 * vol, 0.08, 2000, 0.7); tone(0.5 * vol, 155, 50, 0.08, 'sawtooth'); tone(0.25 * vol, 320, 120, 0.05, 'square'); }   // mid-pitched rattle
     else if (id === 'dmr') { noise(0.9 * vol, 0.22, 1900, 0.6); noise(0.4 * vol, 0.08, 4200, 1.0, 'highpass'); tone(0.75 * vol, 230, 35, 0.24, 'sawtooth'); }   // firm marksman report
     else if (id === 'shock_cannon') { tone(0.6 * vol, 500, 70, 0.3, 'sawtooth'); tone(0.3 * vol, 1800, 300, 0.14, 'square'); noise(0.7 * vol, 0.2, 300, 0.7, 'lowpass', 0.4); tone(0.5 * vol, 160, 24, 0.4, 'sine'); }   // descending energy whump
+    else if (id === 'minigun') { noise(0.7 * vol, 0.06, 1500, 0.6); tone(0.55 * vol, 95, 40, 0.05, 'sawtooth'); tone(0.25 * vol, 60, 32, 0.06, 'square'); }   // short thud: fires ~22x/s so it reads as a continuous roar
+    else if (id === 'rpg') { noise(1.0 * vol, 0.5, 700, 0.4, 'lowpass', 0.6); noise(0.6 * vol, 0.4, 2600, 0.5, 'highpass', 0.5); tone(0.9 * vol, 120, 30, 0.35, 'sawtooth'); tone(0.7 * vol, 70, 24, 0.5, 'triangle'); }   // back-blast whoomp + rocket hiss
     else { noise(1.0 * vol, 0.32, 900, 0.5, 'lowpass', 0.5); tone(0.9 * vol, 110, 30, 0.28, 'triangle'); }
   },
+  // Frag grenade: spoon ping + a dull whoosh.
+  throw() { tone(0.2, 1800, 2400, 0.04, 'square'); noise(0.35, 0.18, 900, 1.2); },
+  // Explosion: deep lowpass noise boom + a sub-bass sine drop. vol 0..1 (distance attenuation done by caller).
+  explode(vol = 1) { noise(1.0 * vol, 0.9, 380, 0.4, 'lowpass', 0.9); noise(0.6 * vol, 0.25, 2200, 0.6); tone(1.0 * vol, 90, 24, 0.8, 'sine'); tone(0.5 * vol, 55, 20, 1.0, 'sine'); },
   pump(vol = 1) { noise(0.4 * vol, 0.07, 1200, 3); setTimeout(() => noise(0.45 * vol, 0.08, 800, 3), 130); },
   bolt(vol = 1) { noise(0.35 * vol, 0.05, 1800, 4); setTimeout(() => noise(0.4 * vol, 0.06, 1000, 4), 160); },   // sniper bolt cycle
   scope() { noise(0.18, 0.04, 3500, 5); },                                                                      // scope in/out tick

@@ -192,6 +192,26 @@ export const WEAPONS = {
     recoil: { pattern: [[4.0, 0.4], [4.0, -0.4]], decay: 5 },
     burstReset: 0.6, tracer: '#7dd3fc', adsFov: 58, targetKnockback: 28, selfKnockback: 14,
   },
+  // Explosives pass -----------------------------------------------------------------------------------------
+  // Minigun: heavy rotary cannon. 150-round belt at ~1333 RPM, big movement spread, slow draw + reload, light per-bullet damage.
+  minigun: {
+    id: 'minigun', name: 'Minigun', auto: true, pellets: 1,
+    damage: 10, headMult: 1.4, cooldown: 0.045, mag: 150, reserve: 150, reload: 3.8, draw: 0.85,
+    spread: { base: 1.2, move: 4.5, air: 5.5, perShot: 0.15, burstMax: 3.5 },
+    falloff: { start: 25, end: 85, min: 0.5 }, range: 240,
+    recoil: { pattern: [[0.55, 0.25], [0.6, -0.25]], decay: 5 },
+    burstReset: 0.35, tracer: '#ffae42', adsFov: 60,
+  },
+  // RPG-7: single-shot rocket launcher. `projectile: 'rocket'` -> the server spawns a physical rocket (42 m/s, no gravity) instead of a hitscan
+  //  trace; it explodes on impact / max range: linear splash falloff over `splashRadius`, shoves everything in range (the shooter too) `knockback` m/s.
+  rpg: {
+    id: 'rpg', name: 'RPG-7', auto: false, pellets: 1, projectile: 'rocket',
+    damage: 115, headMult: 1.0, cooldown: 1.2, mag: 1, reserve: 6, reload: 2.6, draw: 0.7, splashRadius: 5.5, knockback: 24,
+    spread: { base: 0.2, move: 1.5, air: 2.5, perShot: 0, burstMax: 0 },
+    falloff: { start: 200, end: 200, min: 1.0 }, range: 300,
+    recoil: { pattern: [[5.0, 0.3], [5.0, -0.3]], decay: 4 },
+    burstReset: 0.5, tracer: '#ff6b35', adsFov: 56,
+  },
 };
 // Aim-down-sights (right mouse): tighter spread, softer recoil, per-weapon zoom FOV (hip FOV is 75).
 export const ADS = { spread: 0.5, recoil: 0.75 };
@@ -230,10 +250,12 @@ export function startingLoadout() {
 // Rarity weights [common, rare, epic, legendary] by crate tier (tier 1 = "hot" crates: rooftops, corner platforms, sky bridge).
 export const LOOT = {
   rarityWeights: [[55, 28, 13, 4], [25, 38, 26, 11]],
-  // Phase 4: SMG and sniper join the pool; balance pass 2 adds heavy_ar / flintlock / railgun; TTK pass 2 adds 8 more (16 weapons, sum = 100). Railgun is the rarest.
-  weaponWeights: { pistol: 9, ar: 11, shotgun: 7, smg: 8, sniper: 4, heavy_ar: 5, flintlock: 4, railgun: 3,
-    burst_ar: 8, auto_shotgun: 6, double_barrel: 5, lmg: 6, revolver: 7, drum_gun: 7, dmr: 6, shock_cannon: 4 },   // 16 weapons, sum = 100
-  consumableWeights: { shield25: 30, shield50: 15, medkit: 30, ammo: 25 },
+  // Phase 4: SMG and sniper join the pool; balance pass 2 adds heavy_ar / flintlock / railgun; TTK pass 2 adds 8 more; the explosives pass adds minigun + rpg
+  //  (18 weapons, sum = 100). Minigun and RPG are the rarest drops and never roll Common (openCrate in server/index.js upgrades them to Rare).
+  weaponWeights: { pistol: 7, ar: 9, shotgun: 7, smg: 8, sniper: 4, heavy_ar: 5, flintlock: 4, railgun: 3,
+    burst_ar: 8, auto_shotgun: 6, double_barrel: 5, lmg: 6, revolver: 7, drum_gun: 7, dmr: 6, shock_cannon: 4,
+    minigun: 2, rpg: 2 },   // 18 weapons, sum = 100
+  consumableWeights: { shield25: 25, shield50: 12, medkit: 25, grenade: 18, ammo: 20 },   // sum = 100 (ammo last on purpose: a high forced roll still lands the Ammo Pack)
   crateRespawnMs: [30000, 45000],
 };
 // Phase 4 match flow. Server is authoritative; client only reads these for HUD text before the first `round` event.
@@ -264,6 +286,7 @@ export const CONSUMABLES = {
   shield50: { name: 'Shield Battery', color: '#22d3ee', shield: 50 },
   medkit: { name: 'Medkit', color: '#4ade80', hp: 50 },
   ammo: { name: 'Ammo Pack', color: '#fbbf24', ammo: 0.5 },   // +50 % of base reserve per held weapon, capped at 2x base
+  grenade: { name: 'Frag Grenade', color: '#a3e635', grenade: true },   // throwable stack (max 3), picked up with E, thrown with G; handled by the server's grenade inventory, not tryConsume
 };
 function weighted(table, rnd) {
   const keys = Object.keys(table); let r = rnd() * keys.reduce((a, k) => a + table[k], 0);

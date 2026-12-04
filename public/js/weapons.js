@@ -519,13 +519,69 @@ function buildShockCannon() {
   return { group: g, muzzle, eject, mag, trim: [trim], ejectType: 'small', ejectOnFire: false };
 }
 
+// Minigun: six-barrel rotary cluster (the `spinner` group, spun by WeaponRig on every shot and spooling down after), fixed outer shroud ring,
+// boxy gearbox + rear motor housing, top carry handle, pistol grip with guard, big underslung ammo drum (the `mag`) with a feed chute. Muzzle 1.25 m.
+function buildMinigun() {
+  const g = new THREE.Group(), trim = std('#ffffff', 0.3, 0.4, { emissive: '#ffffff', emissiveIntensity: 0.55 });
+  B(g, 0.13, 0.15, 0.36, MAT.gun, 0, 0.02, -0.12);                         // gearbox
+  B(g, 0.132, 0.012, 0.26, trim, 0, 0.098, -0.12);                         // rarity trim line
+  Cyl(g, 0.065, 0.24, MAT.dark, 0, 0.03, 0.2);                             // rear motor housing
+  Cyl(g, 0.072, 0.03, MAT.steel, 0, 0.03, 0.33);                           // motor cap
+  const spin = grp(g, 0, 0.03, 0);                                         // rotating barrel cluster (axis = Z)
+  for (let i = 0; i < 6; i++) { const a = i / 6 * Math.PI * 2; Cyl(spin, 0.015, 0.8, MAT.steel, Math.cos(a) * 0.036, Math.sin(a) * 0.036, -0.75); }
+  Cyl(spin, 0.012, 0.8, MAT.dark, 0, 0, -0.75);                            // centre spindle
+  for (const z of [-0.45, -0.85, -1.14]) Cyl(spin, 0.056, 0.024, MAT.dark, 0, 0, z);   // clamp rings (they spin with the cluster)
+  Cyl(g, 0.066, 0.06, MAT.steel, 0, 0.03, -0.38);                          // fixed front bearing ring
+  Cyl(g, 0.062, 0.05, MAT.gun, 0, 0.03, -1.2);                             // fixed outer muzzle shroud
+  B(g, 0.034, 0.04, 0.34, MAT.steel, 0, 0.145, -0.12);                     // carry handle (top rail)
+  B(g, 0.03, 0.06, 0.03, MAT.steel, 0, 0.115, 0.03); B(g, 0.03, 0.06, 0.03, MAT.steel, 0, 0.115, -0.26);   // handle posts
+  B(g, 0.06, 0.15, 0.075, MAT.poly, 0, -0.11, 0.03, 0.3);                  // pistol grip
+  B(g, 0.014, 0.012, 0.11, MAT.poly, 0, -0.07, -0.1);                      // trigger guard
+  B(g, 0.01, 0.03, 0.012, MAT.dark, 0, -0.05, -0.075);                     // trigger
+  const mag = grp(g, 0, -0.17, -0.14);                                     // underslung ammo drum
+  Cyl(mag, 0.105, 0.15, MAT.dark, 0, 0, 0); Cyl(mag, 0.108, 0.016, MAT.steel, 0, 0, 0.082); Cyl(mag, 0.108, 0.016, MAT.steel, 0, 0, -0.082);
+  Cyl(mag, 0.11, 0.012, trim, 0, 0, 0.0);                                  // rarity band round the drum
+  B(g, 0.05, 0.07, 0.08, MAT.steel, 0, -0.08, -0.14);                      // feed chute
+  const muzzle = grp(g, 0, 0.03, -1.25), eject = grp(g, 0.07, 0.03, -0.1);
+  return { group: g, muzzle, eject, mag, spinner: spin, trim: [trim], ejectType: 'rifle', ejectOnFire: false };   // belt-fed: links are not ejected (also keeps the debris pool calm at 22 rounds/s)
+}
+
+// RPG-7: olive launch tube with steel bands, rocket warhead (the `mag`: a cone + bulb, drops and re-seats on reload) poking out of the muzzle,
+// flared rear venturi, pistol grip + side grip, offset side optic. Muzzle 1.30 m (the warhead tip).
+function buildRPG() {
+  const g = new THREE.Group(), trim = std('#ffffff', 0.3, 0.4, { emissive: '#ffffff', emissiveIntensity: 0.55 });
+  const olive = std('#4f5a2e', 0.25, 0.65);
+  Cyl(g, 0.055, 1.0, olive, 0, 0.03, -0.5);                                // launch tube
+  for (const z of [-0.15, -0.55, -0.9]) Cyl(g, 0.06, 0.03, MAT.steel, 0, 0.03, z);   // steel bands
+  Cyl(g, 0.062, 0.05, trim, 0, 0.03, -0.35);                               // rarity band
+  const vent = new THREE.Mesh(new THREE.CylinderGeometry(0.09, 0.055, 0.2, 14), MAT.steel);   // rear venturi: wide end at the back (+Z)
+  vent.rotation.x = Math.PI / 2; vent.position.set(0, 0.03, 0.1); vent.castShadow = true; g.add(vent);
+  Cyl(g, 0.06, 0.04, MAT.dark, 0, 0.03, 0.2);                              // venturi lip
+  B(g, 0.06, 0.15, 0.075, MAT.poly, 0, -0.1, -0.1, 0.25);                  // pistol grip
+  B(g, 0.014, 0.012, 0.1, MAT.poly, 0, -0.065, -0.2);                      // trigger guard
+  B(g, 0.01, 0.03, 0.012, MAT.dark, 0, -0.045, -0.17);                     // trigger
+  B(g, 0.045, 0.12, 0.045, MAT.poly, -0.07, -0.04, -0.55, 0.1);            // side grip
+  B(g, 0.03, 0.03, 0.04, MAT.steel, 0.06, 0.07, -0.3);                     // optic bracket
+  B(g, 0.045, 0.055, 0.16, MAT.dark, 0.075, 0.1, -0.3);                    // side optic body
+  B(g, 0.036, 0.04, 0.004, MAT.glass, 0.075, 0.1, -0.385);                 // optic lens
+  const mag = grp(g, 0, 0.03, -1.03);                                      // warhead
+  Cyl(mag, 0.075, 0.08, olive, 0, 0, 0.01);                                // warhead body (wider than the tube)
+  const cone = new THREE.Mesh(new THREE.CylinderGeometry(0, 0.075, 0.24, 14), MAT.shell);
+  cone.rotation.x = -Math.PI / 2; cone.position.set(0, 0, -0.15); cone.castShadow = true; mag.add(cone);   // nose cone, tip at z = -1.30
+  Cyl(mag, 0.077, 0.014, MAT.brass, 0, 0, -0.03);                          // brass driving band
+  const muzzle = grp(g, 0, 0.03, -1.3), eject = grp(g, 0, 0.03, 0.1);
+  return { group: g, muzzle, eject, mag, trim: [trim], ejectType: 'small', ejectOnFire: false };
+}
+
 export const BUILDERS = {
   pistol: buildPistol, ar: buildAR, shotgun: buildShotgun, smg: buildSMG, sniper: buildSniper, heavy_ar: buildHeavyAR, flintlock: buildFlintlock, railgun: buildRailgun,
   burst_ar: buildBurstAR, auto_shotgun: buildAutoShotgun, double_barrel: buildDoubleBarrel, lmg: buildLMG, revolver: buildRevolver, drum_gun: buildDrumGun, dmr: buildDMR, shock_cannon: buildShockCannon,
+  minigun: buildMinigun, rpg: buildRPG,
 };
 const FLASH_SCALE = {
   pistol: 0.4, ar: 0.55, shotgun: 0.75, smg: 0.42, sniper: 0.85, heavy_ar: 0.7, flintlock: 1.05, railgun: 0.6,
   burst_ar: 0.5, auto_shotgun: 0.7, double_barrel: 0.95, lmg: 0.65, revolver: 0.8, drum_gun: 0.55, dmr: 0.6, shock_cannon: 1.0,
+  minigun: 0.6, rpg: 1.3,
 };
 const FLASH_COLOR = { railgun: '#38bdf8', shock_cannon: '#7dd3fc' };   // everything else uses the warm default
 const ease = (x) => x * x * (3 - 2 * x);
@@ -540,13 +596,13 @@ export class WeaponRig {
     this.magBase = this.mag ? this.mag.position.clone() : null;
     this.slideBase = this.slide ? this.slide.position.z : 0;
     this.pumpBase = this.pump ? this.pump.position.z : 0;
-    this.kick = 0; this.slideK = 0; this.flashT = 0;
+    this.kick = 0; this.slideK = 0; this.flashT = 0; this.spinV = 0;
     this.pumpT = -1; this.reloadT = -1; this.reloadDur = 1; this.drawT = 1; this.drawDur = 0.3; this.magDropped = false;
     this.flashColor = FLASH_COLOR[id] ?? '#ffb347';
   }
   setRarityColor(hex) { for (const m of this.trim) { m.color.set(hex); m.emissive.set(hex); } }
   fire() {
-    this.kick = 1; this.slideK = 1; this.flashT = 0.05;
+    this.kick = 1; this.slideK = 1; this.flashT = 0.05; if (this.spinner) this.spinV = 38;   // rotary barrels spool up on every shot
     this.flash.visible = true; this.flash.material.rotation = Math.random() * 6.28;
     this.flash.scale.setScalar((FLASH_SCALE[this.id] ?? 0.4) * (0.8 + Math.random() * 0.5));
     this.fx.flashLight(this.muzzle, this.flashColor);
@@ -569,6 +625,7 @@ export class WeaponRig {
     if (this.drawT < 1) { this.drawT = Math.min(1, this.drawT + dt / this.drawDur); const k = 1 - ease(this.drawT); tiltX -= 0.9 * k; offY -= 0.12 * k; }
 
     if (this.slide) this.slide.position.z = this.slideBase + this.slideK * this.slideTravel;
+    if (this.spinner) { this.spinV *= Math.exp(-2.4 * dt); this.spinner.rotation.z += this.spinV * dt; }   // minigun: barrels spin down after the last shot
 
     if (this.pump && this.pumpT > -1) {
       const was = this.pumpT; this.pumpT += dt;
@@ -643,6 +700,16 @@ const SHELL_GEO = {
 };
 const _v = new THREE.Vector3(), _q = new THREE.Quaternion(), _p = new THREE.Vector3(), _z = new THREE.Vector3(0, 0, 1);
 
+// Shared projectile / explosion assets (plain standard / basic materials: no lights, no additive blending).
+const PROJ = {
+  gBody: new THREE.SphereGeometry(0.1, 10, 8), gCap: new THREE.CylinderGeometry(0.03, 0.03, 0.05, 8), gLever: new THREE.BoxGeometry(0.014, 0.012, 0.1),
+  gMat: std('#4b5a2a', 0.3, 0.6), gMetal: std('#8a8f98', 0.8, 0.3),
+  rBody: new THREE.CylinderGeometry(0.055, 0.055, 0.5, 10), rNose: new THREE.CylinderGeometry(0, 0.055, 0.2, 10), rFin: new THREE.BoxGeometry(0.01, 0.12, 0.1),
+  rMat: std('#4f5a2e', 0.25, 0.65), rRed: std('#b3261e', 0.1, 0.6),
+  sphere: new THREE.SphereGeometry(1, 14, 10),
+};
+const BOOM_N = 6, _N0 = new THREE.Vector3();   // _N0: zero 'normal' for the rocket exhaust spark emitter (never mutated)
+
 export class FX {
   constructor(scene) {
     this.scene = scene;
@@ -662,6 +729,67 @@ export class FX {
     });
     this.dI = 0;
     this.debris = []; this.drops = [];
+    // Explosives: in-flight grenades / rockets (server-authoritative; positions streamed in `projPos`) and a fixed pool of fireball + smoke spheres.
+    this.projs = new Map();
+    this.booms = Array.from({ length: BOOM_N }, () => {
+      const fire = new THREE.Mesh(PROJ.sphere, new THREE.MeshBasicMaterial({ color: '#ff9a3c', transparent: true, depthWrite: false }));
+      const smoke = new THREE.Mesh(PROJ.sphere, new THREE.MeshBasicMaterial({ color: '#2d2d2d', transparent: true, depthWrite: false }));
+      fire.visible = smoke.visible = false; fire.frustumCulled = smoke.frustumCulled = false; scene.add(fire, smoke);
+      return { fire, smoke, t: -1, r: 1 };
+    });
+    this.boomI = 0;
+  }
+
+  // One-shot flash through the existing fixed light pool (no lights are ever added at runtime).
+  flashAt(pos, color, intensity = 14, dur = 0.12) {
+    const s = this.lights[this.lightI]; this.lightI = (this.lightI + 1) % this.lights.length;
+    s.l.position.copy(pos); s.l.color.set(color); s.l.intensity = intensity; s.t = dur;
+  }
+
+  _grenadeMesh() {
+    const g = new THREE.Group();
+    const b = new THREE.Mesh(PROJ.gBody, PROJ.gMat); b.castShadow = true; g.add(b);
+    const cap = new THREE.Mesh(PROJ.gCap, PROJ.gMetal); cap.position.y = 0.11; g.add(cap);
+    const lever = new THREE.Mesh(PROJ.gLever, PROJ.gMetal); lever.position.set(0.03, 0.12, 0); lever.rotation.z = 0.2; g.add(lever);   // spoon
+    return g;
+  }
+  _rocketMesh() {            // built along +Z so lookAt() points the nose where it is flying
+    const g = new THREE.Group();
+    const body = new THREE.Mesh(PROJ.rBody, PROJ.rMat); body.rotation.x = Math.PI / 2; body.castShadow = true; g.add(body);
+    const nose = new THREE.Mesh(PROJ.rNose, PROJ.rRed); nose.rotation.x = Math.PI / 2; nose.position.z = 0.35; g.add(nose);
+    for (let i = 0; i < 4; i++) { const f = new THREE.Mesh(PROJ.rFin, PROJ.gMetal); f.position.z = -0.2; f.rotation.z = i * Math.PI / 2; f.position.x = Math.sin(i * Math.PI / 2) * 0.07; f.position.y = Math.cos(i * Math.PI / 2) * 0.07; g.add(f); }
+    return g;
+  }
+  spawnProj(d) {
+    this.removeProj(d.id);
+    const mesh = d.kind === 'rocket' ? this._rocketMesh() : this._grenadeMesh();
+    mesh.position.set(d.x, d.y, d.z); this.scene.add(mesh);
+    this.projs.set(d.id, { mesh, kind: d.kind, pos: new THREE.Vector3(d.x, d.y, d.z), vel: new THREE.Vector3(d.vx, d.vy, d.vz), g: d.g || 0, srv: null, tSrv: 0, spin: (Math.random() - 0.5) * 12 });
+  }
+  removeProj(id) { const p = this.projs.get(id); if (p) { this.scene.remove(p.mesh); this.projs.delete(id); } }
+  clearProjs() { for (const p of this.projs.values()) this.scene.remove(p.mesh); this.projs.clear(); }
+  projPos(list) {            // [[id, x, y, z], ...] authoritative positions (~20 Hz): re-estimate velocity, the per-frame update extrapolates from them
+    const t = performance.now();
+    for (const [id, x, y, z] of list) {
+      const p = this.projs.get(id); if (!p) continue;
+      if (p.srv) {
+        const dt = (t - p.tSrv) / 1000;
+        if (dt > 0.02) p.vel.set((x - p.srv.x) / dt, (y - p.srv.y) / dt, (z - p.srv.z) / dt);
+      } else p.srv = new THREE.Vector3();
+      p.srv.set(x, y, z); p.tSrv = t;
+    }
+  }
+  explodeProj(d) {           // radius 0 = silent removal (owner left the match)
+    this.removeProj(d.id);
+    if (!(d.radius > 0)) return;
+    _p.set(d.x, d.y, d.z);
+    const b = this.booms[this.boomI]; this.boomI = (this.boomI + 1) % BOOM_N;
+    b.t = 0; b.r = d.radius; b.fire.position.copy(_p); b.smoke.position.copy(_p).y += d.radius * 0.15;
+    b.fire.visible = b.smoke.visible = true;
+    this.sparks.emit(_p, _v.set(0, 1, 0), 70, 16, 0.7);
+    this.sparks.emit(_p, _v.set(0, 0.4, 0), 40, 9, 0.5);
+    this.impact(_p, [0, 1, 0], 'world');
+    this.flashAt(_p, '#ffb347', 16, 0.14);
   }
 
   flashLight(obj, color) {
@@ -731,6 +859,24 @@ export class FX {
       tr.m.material.opacity = 0.95;
     }
     this.sparks.update(dt); this.blood.update(dt);
+    const now = performance.now();
+    for (const p of this.projs.values()) {
+      if (p.g) p.vel.y -= p.g * dt;
+      p.pos.addScaledVector(p.vel, dt);
+      if (p.srv) { _p.copy(p.vel).multiplyScalar((now - p.tSrv) / 1000).add(p.srv); p.pos.lerp(_p, Math.min(1, dt * 10)); }   // converge on the server track
+      p.mesh.position.copy(p.pos);
+      if (p.kind === 'rocket') {
+        _p.copy(p.pos).add(p.vel); p.mesh.lookAt(_p);
+        this.sparks.emit(_v.copy(p.pos).addScaledVector(p.vel, -0.012), _N0, 2, 1.2, 0.35);   // exhaust trail (existing spark pool)
+      } else { p.mesh.rotation.x += p.spin * dt; p.mesh.rotation.z += p.spin * 0.7 * dt; }
+    }
+    for (const b of this.booms) {
+      if (b.t < 0) continue;
+      b.t += dt; const k = b.t / 0.7;
+      if (k >= 1) { b.t = -1; b.fire.visible = b.smoke.visible = false; continue; }
+      b.fire.scale.setScalar(b.r * (0.2 + 0.8 * ease(Math.min(1, k * 2.4))) * 0.9); b.fire.material.opacity = Math.max(0, 1 - k * 1.6) * 0.9;
+      b.smoke.scale.setScalar(b.r * (0.35 + 0.5 * k)); b.smoke.material.opacity = 0.5 * (1 - k);
+    }
     for (const d of this.decals) if (d.m.visible) { d.life -= dt; if (d.life < 3) d.m.material.opacity = Math.max(0, d.life / 3 * 0.85); if (d.life <= 0) d.m.visible = false; }
     for (let i = this.debris.length - 1; i >= 0; i--) {
       const d = this.debris[i]; d.life -= dt;
