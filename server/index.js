@@ -38,6 +38,12 @@ const MAX_REWIND_MS = 400;
 const FIRE_SLACK_MS = 50;         // tolerance for network jitter on fire-rate checks
 const COMBAT_LOCK_MS = 5000;      // 'unstuck' (K) is refused this long after taking/dealing damage
 
+// Explosives (grenades + rockets). Server-authoritative: projectiles are simulated in the 20 Hz tick loop, clients only render them.
+const GRENADE = { max: 3, cooldownMs: 800, speed: 22, lift: 4, gravity: 25, fuseMs: 2200, dmg: 105, radius: 6.0, kb: 22, bounce: 0.45, friction: 0.85, r: 0.12 };
+const ROCKET_SPEED = 42;
+const projectiles = [];                // { id, kind:'grenade'|'rocket', ownerId, team, w, x,y,z, vx,vy,vz, fuseAt, dmg, radius, kb, ... }
+let projSeq = 1, projLast = Date.now();
+
 const players = new Map();
 const round = (n) => Math.round(n * 100) / 100;      // (number rounding helper; the match round state lives in `match` below)
 const now = () => Date.now();
@@ -154,6 +160,7 @@ function resetLife(p) {
   p.weapons = gg() ? [newWeaponInstance(GUNGAME_LADDER[Math.min(p.ggTier || 0, GUNGAME_LADDER.length - 1)], 'common'), null, null] : startingLoadout();
   p.slot = 0; p.heal = null; p.dmgLog = [];
   p.reloadEnd = 0; p.nextFire = 0; p.burst = 0; p.lastShot = 0; p.nextHeal = 0; p.burstLeft = 0; p.volleyEnd = 0;
+  p.grenades = 0; p.nextThrow = 0;                                       // frag grenades are lost on death / round reset (and never exist in Gun Game)
   if (p.state) p.state.ads = false;                                     // no scope glint carried over from the previous life
 }
 // True burst fire: abandoning a volley (switch / reload / pickup / drop) must not skip the volley cooldown.
@@ -167,7 +174,7 @@ function placePlayer(p, s) {
   p.state = { ...p.state, x: s.x, y: s.y, z: s.z, vx: 0, vy: 0, vz: 0 };
 }
 function sendRespawn(p) {
-  io.to(p.id).emit('respawn', { x: p.state.x, y: p.state.y, z: p.state.z, epoch: p.epoch, hp: p.hp, shield: p.shield, weapons: weaponInfo(p), slot: p.slot, heal: p.heal });
+  io.to(p.id).emit('respawn', { x: p.state.x, y: p.state.y, z: p.state.z, epoch: p.epoch, hp: p.hp, shield: p.shield, weapons: weaponInfo(p), slot: p.slot, heal: p.heal, grenades: gg() ? 0 : (p.grenades | 0) });
 }
 function respawnPlayer(p, s) { placePlayer(p, s); sendRespawn(p); }
 
@@ -210,7 +217,10 @@ function openCrate(c, p) {
   c.respawnAt = now() + rnd(...LOOT.crateRespawnMs);
   io.emit('crateState', { id: c.id, open: true });
   const items = [];
-  items.push({ kind: 'weapon', w: newWeaponInstance(rollWeaponId(), rollRarity(c.tier)) });
+  const wid = rollWeaponId();
+  let rar = rollRarity(c.tier);
+  if ((wid === 'minigun' || wid === 'rpg') && rar === 'common') rar = 'rare';       // heavy ordnance never drops Common
+  items.push({ kind: 'weapon', w: newWeaponInstance(wid, rar) });
   if (c.tier > 0 || Math.random() < 0.45) items.push({ kind: 'item', type: rollConsumable() });
   const a0 = Math.random() * Math.PI * 2;
   items.forEach((it, i) => {
@@ -255,7 +265,7 @@ function dropItem(p, l, ttl = DROP_TTL_MS) {
 const dropAt = (p, w, ttl = DROP_TTL_MS) => dropItem(p, { kind: 'weapon', w }, ttl);
 
 function pickupHeal(p, l) {
-  if (p.dead || !loot.has(l.id) || l.kind !== 'item' || l.type === 'ammo') return;
+  if (p.dead || !loot.has(l.id) || l.kind !== 'item' || l.type === 'ammo' || l.type === 'grenade') return;
   if (p.heal && p.heal.type === l.type) {
     if (p.heal.n >= 3) { io.to(p.id).emit('toast', 'Heal stack is full'); return; }
     removeLoot(l);
@@ -268,6 +278,16 @@ function pickupHeal(p, l) {
   }
   io.to(p.id).emit('heal', { heal: p.heal });
   io.to(p.id).emit('toast', `Picked up ${CONSUMABLES[l.type].name}`);
+}
+
+// Frag grenades are their own stack (max 3), separate from the single heal slot.
+function pickupGrenade(p, l) {
+  if (gg() || p.dead || !loot.has(l.id) || l.kind !== 'item' || l.type !== 'grenade') return;
+  if ((p.grenades | 0) >= GRENADE.max) { io.to(p.id).emit('toast', 'Grenades are full'); return; }
+  removeLoot(l);
+  p.grenades = (p.grenades | 0) + 1;
+  io.to(p.id).emit('grenades', { n: p.grenades });
+  io.to(p.id).emit('toast', `Picked up ${CONSUMABLES.grenade.name}`);
 }
 
 function useHeal(p) {
@@ -319,6 +339,7 @@ function interact(p, d) {
     const l = loot.get(d.id | 0);
     if (!l || dist2(p, l) >= REACH_WEAPON + 1.5 || Math.abs(s.y - l.y) >= 3) return;
     if (l.kind === 'weapon') pickupWeapon(p, l);
+    else if (l.kind === 'item' && l.type === 'grenade') pickupGrenade(p, l);
     else if (l.kind === 'item' && l.type !== 'ammo') pickupHeal(p, l);
   }
 }
@@ -367,6 +388,7 @@ function startRound() {
   match.teamScore = { red: 0, blue: 0 };
   match.n++; match.phase = 'live'; match.endsAt = now() + MATCH.roundMs; match.intermissionEnds = 0; match.result = null;
   for (const l of [...loot.values()]) removeLoot(l);                     // clear old floor loot (each client gets lootGone)
+  projectiles.length = 0;                                                // in-flight grenades / rockets never carry over (clients drop theirs on roundStart)
   for (const c of crates) { if (c.open) io.emit('crateState', { id: c.id, open: false }); c.open = false; c.respawnAt = 0; }   // every crate closed + full again
   setupTeams();                                                          // Phase 8 (needs last round's kills for the snake draft: before the reset below)
   for (const p of players.values()) {
@@ -487,6 +509,8 @@ function eliminate(killer, victim, weaponId, head) {
     for (let i = 0; i < victim.heal.n; i++) dropItem(victim, { kind: 'item', type: victim.heal.type }, DROP_TTL_MS);
     victim.heal = null;
   }
+  if (!gg()) for (let i = 0; i < (victim.grenades | 0); i++) dropItem(victim, { kind: 'item', type: 'grenade' }, DROP_TTL_MS);
+  victim.grenades = 0; io.to(victim.id).emit('grenades', { n: 0 });
   if (!gg() && Math.random() < 0.35) spawnLoot({ kind: 'item', type: Math.random() < 0.5 ? 'shield25' : 'medkit' }, st.x, st.y, st.z, DROP_TTL_MS, null);
   victim.weapons = [null, null, null];
   io.emit('kill', { killer: killer.id, victim: victim.id, kname: killer.name, vname: victim.name, w: weaponId, head, assist, assists, kteam: killer.team, vteam: victim.team });
@@ -546,6 +570,18 @@ function handleFire(socket, p, d) {
   const eye = [s.x, s.y + eyeHeight(s.crouch), s.z];
   const o = resolveOrigin(d.o, eye, match.mapId);                     // same function the client uses (shared/combat.js)
 
+  // RPG: no hitscan. A physical rocket leaves the muzzle along the (spread-perturbed) aim and is simulated in the tick loop.
+  if (st.projectile === 'rocket') {
+    const dir = spreadDir(aim, spread, d.seed, 0);
+    const pr = { id: projSeq++, kind: 'rocket', ownerId: p.id, team: p.team, w: W.id, x: o[0], y: o[1], z: o[2],
+      vx: dir[0] * ROCKET_SPEED, vy: dir[1] * ROCKET_SPEED, vz: dir[2] * ROCKET_SPEED, speed: ROCKET_SPEED, g: 0,
+      dmg: st.damage, radius: st.splashRadius, kb: st.knockback, traveled: 0, maxDist: st.range };
+    projectiles.push(pr);
+    socket.broadcast.emit('shot', { id: p.id, w: W.id, r: W.rarity, o: o.map(round), ends: [] });
+    emitProjSpawn(pr);
+    return;
+  }
+
   // Rewind enemies to what the shooter was looking at.
   const rewindT = Math.min(t, Math.max(t - MAX_REWIND_MS, d.t));
   const targets = [];
@@ -591,6 +627,123 @@ function handleFire(socket, p, d) {
   }
 }
 
+// ---------------- projectiles: grenades + rockets ----------------
+function emitProjSpawn(pr) {
+  io.emit('projSpawn', {
+    id: pr.id, kind: pr.kind, owner: pr.ownerId, w: pr.w, x: round(pr.x), y: round(pr.y), z: round(pr.z),
+    vx: round(pr.vx), vy: round(pr.vy), vz: round(pr.vz), g: pr.g, radius: pr.radius,
+    fuse: pr.kind === 'grenade' ? Math.max(0, pr.fuseAt - now()) : 0,
+  });
+}
+
+function throwGrenade(p, d) {
+  if (gg() || p.dead || !isLive() || !d || !Array.isArray(d.d) || d.d.length !== 3 || !d.d.every(Number.isFinite)) return;
+  const t = now();
+  if ((p.grenades | 0) <= 0 || t < (p.nextThrow || 0)) return;
+  const l = Math.hypot(...d.d); if (l < 0.5) return;
+  const aim = d.d.map((v) => v / l);
+  const s = p.state, eye = [s.x, s.y + eyeHeight(s.crouch), s.z];
+  let reach = 0.6;                                                    // spawn just in front of the eye, but never inside a wall
+  const h = traceShot(eye, aim, reach, [], match.mapId);
+  if (h.kind === 'world' && h.t < reach) reach = Math.max(0, h.t - 0.15);
+  p.grenades--; p.nextThrow = t + GRENADE.cooldownMs; p.lastCombat = t;
+  const pr = { id: projSeq++, kind: 'grenade', ownerId: p.id, team: p.team, w: 'grenade',
+    x: eye[0] + aim[0] * reach, y: eye[1] + aim[1] * reach, z: eye[2] + aim[2] * reach,
+    vx: aim[0] * GRENADE.speed, vy: aim[1] * GRENADE.speed + GRENADE.lift, vz: aim[2] * GRENADE.speed, g: GRENADE.gravity,
+    fuseAt: t + GRENADE.fuseMs, dmg: GRENADE.dmg, radius: GRENADE.radius, kb: GRENADE.kb, ground: false };
+  projectiles.push(pr);
+  emitProjSpawn(pr);
+  io.to(p.id).emit('grenades', { n: p.grenades });
+}
+
+// Splash damage: linear falloff to the radius, teammates (TDM) are spared, the thrower is NOT (rocket-jumping / grenade-jumping hurts).
+function explodeProj(pr) {
+  const i = projectiles.indexOf(pr);
+  if (i < 0) return;
+  projectiles.splice(i, 1);
+  const { x, y, z } = pr;
+  io.emit('projExplode', { id: pr.id, kind: pr.kind, x: round(x), y: round(y), z: round(z), radius: pr.radius });
+  const owner = players.get(pr.ownerId);
+  if (!owner) return;
+  const t = now();
+  for (const q of [...players.values()]) {
+    if (q.dead) continue;
+    if (q.id !== pr.ownerId && tdm() && pr.team && q.team === pr.team) continue;
+    const s = q.state, cy = s.y + (s.crouch ? 0.6 : 0.95);
+    const dx = s.x - x, dy = cy - y, dz = s.z - z, dist = Math.hypot(dx, dy, dz);
+    if (dist >= pr.radius) continue;
+    const dmg = Math.round(pr.dmg * (1 - dist / pr.radius));
+    let killed = false;
+    if (dmg >= 1) {
+      applyDamage(q, dmg, owner);
+      q.lastCombat = t; owner.lastCombat = t;
+      killed = q.hp <= 0;
+      if (q !== owner) io.to(owner.id).emit('hit', { id: q.id, dmg, head: false, kill: killed });
+      io.to(q.id).emit('hurt', { dmg, hp: Math.max(0, q.hp), shield: q.shield, from: [round(x), round(z)] });
+      if (killed) { eliminate(owner, q, pr.w, false); continue; }
+    }
+    const f = Math.max(0.35, 1 - dist / pr.radius) * pr.kb, L = dist || 1;       // shove away from the blast centre + a little lift
+    io.to(q.id).emit('knockback', { vx: round(dx / L * f), vy: round(Math.max(0, dy / L * f) + 5), vz: round(dz / L * f) });
+  }
+}
+
+function stepRocket(pr, dt) {
+  const len = pr.speed * dt, dir = [pr.vx / pr.speed, pr.vy / pr.speed, pr.vz / pr.speed];
+  const targets = [];
+  for (const q of players.values()) {
+    if (q.dead || q.id === pr.ownerId || (tdm() && pr.team && q.team === pr.team)) continue;
+    targets.push({ id: q.id, x: q.state.x, y: q.state.y, z: q.state.z, crouch: q.state.crouch });
+  }
+  const hit = traceShot([pr.x, pr.y, pr.z], dir, len, targets, match.mapId);
+  if (hit.kind === 'player' || hit.kind === 'world') {
+    const k = Math.max(0, hit.t - 0.05);                              // stop just short of the surface so the blast centre is not inside it
+    pr.x += dir[0] * k; pr.y += dir[1] * k; pr.z += dir[2] * k;
+    if (hit.kind === 'world' && hit.n) { pr.x += hit.n[0] * 0.2; pr.y += hit.n[1] * 0.2; pr.z += hit.n[2] * 0.2; }
+    return explodeProj(pr);
+  }
+  pr.x += dir[0] * len; pr.y += dir[1] * len; pr.z += dir[2] * len; pr.traveled += len;
+  if (pr.traveled >= pr.maxDist || pr.y < -50 || Math.abs(pr.x) > curMap().BOUNDS + 40 || Math.abs(pr.z) > curMap().BOUNDS + 40) explodeProj(pr);
+}
+
+function stepGrenade(pr, dt, t) {
+  pr.vy -= pr.g * dt;
+  const sp = Math.hypot(pr.vx, pr.vy, pr.vz), len = sp * dt;
+  if (len > 1e-4) {
+    const dir = [pr.vx / sp, pr.vy / sp, pr.vz / sp];
+    const hit = traceShot([pr.x, pr.y, pr.z], dir, len + GRENADE.r, [], match.mapId);
+    if (hit.kind === 'world' && hit.n) {                              // wall / ceiling / ramp: reflect with restitution, bleed off tangential speed
+      const k = Math.max(0, hit.t - GRENADE.r);
+      pr.x += dir[0] * k; pr.y += dir[1] * k; pr.z += dir[2] * k;
+      const n = hit.n, vn = pr.vx * n[0] + pr.vy * n[1] + pr.vz * n[2];
+      if (vn < 0) {
+        const tx = pr.vx - vn * n[0], ty = pr.vy - vn * n[1], tz = pr.vz - vn * n[2];
+        pr.vx = tx * GRENADE.friction - vn * n[0] * GRENADE.bounce;
+        pr.vy = ty * GRENADE.friction - vn * n[1] * GRENADE.bounce;
+        pr.vz = tz * GRENADE.friction - vn * n[2] * GRENADE.bounce;
+      }
+    } else { pr.x += pr.vx * dt; pr.y += pr.vy * dt; pr.z += pr.vz * dt; }
+  }
+  const gy = surfaceHeight(pr.x, pr.z, pr.y + 0.5, match.mapId) + GRENADE.r;   // floor safety net (and the roll / settle behaviour)
+  if (pr.y < gy) {
+    pr.y = gy;
+    if (pr.vy < 0) pr.vy = -pr.vy * GRENADE.bounce;
+    pr.vx *= GRENADE.friction; pr.vz *= GRENADE.friction;
+    if (Math.abs(pr.vy) < 1.5) { pr.vy = 0; pr.vx *= 0.9; pr.vz *= 0.9; }
+  }
+  if (t >= pr.fuseAt || pr.y < -50 || Math.abs(pr.x) > curMap().BOUNDS + 40 || Math.abs(pr.z) > curMap().BOUNDS + 40) explodeProj(pr);
+}
+
+function stepProjectiles(t) {
+  const dt = Math.min(0.1, Math.max(0.001, (t - projLast) / 1000));
+  projLast = t;
+  if (!projectiles.length || !isLive()) return;                        // podium: everything is frozen until startRound() clears it
+  for (const pr of [...projectiles]) {
+    if (!projectiles.includes(pr)) continue;                           // already exploded / cleared by a round end this tick
+    if (pr.kind === 'rocket') stepRocket(pr, dt); else stepGrenade(pr, dt, t);
+  }
+  if (projectiles.length) io.volatile.emit('projPos', projectiles.map((pr) => [pr.id, round(pr.x), round(pr.y), round(pr.z)]));
+}
+
 // ---------------- sockets ----------------
 io.on('connection', (socket) => {
   socket.on('timeSync', (cb) => { if (typeof cb === 'function') cb(now()); });
@@ -611,7 +764,7 @@ io.on('connection', (socket) => {
     players.set(socket.id, p);
     socket.emit('init', {
       id: p.id, spawn: s, players: [...players.values()].map(publicInfo),
-      weapons: weaponInfo(p), slot: p.slot, hp: p.hp, shield: p.shield, serverTime: now(),
+      weapons: weaponInfo(p), slot: p.slot, hp: p.hp, shield: p.shield, grenades: p.grenades | 0, serverTime: now(),
       crates: crateList(),
       loot: [...loot.values()].map(lootInfo),
       round: roundInfo(), champion: currentChampionId, mapId: match.mapId,
@@ -648,6 +801,7 @@ io.on('connection', (socket) => {
   socket.on('interact', (d) => { const p = players.get(socket.id); if (p) interact(p, d); });
   socket.on('useHeal', () => { const p = players.get(socket.id); if (p) useHeal(p); });
   socket.on('dropWeapon', () => { const p = players.get(socket.id); if (p) dropCurrent(p); });
+  socket.on('throwGrenade', (d) => { const p = players.get(socket.id); if (p) throwGrenade(p, d); });
   socket.on('adminCmd', (d) => {
     const p = players.get(socket.id);
     if (!p || !d || typeof d.cmd !== 'string') return;
@@ -742,6 +896,10 @@ io.on('connection', (socket) => {
     const p = players.get(socket.id);
     if (!p) return;
     players.delete(socket.id);
+    for (let i = projectiles.length - 1; i >= 0; i--) {                   // the leaver's grenades / rockets vanish with them (nobody to credit)
+      const pr = projectiles[i];
+      if (pr.ownerId === socket.id) { projectiles.splice(i, 1); io.emit('projExplode', { id: pr.id, kind: pr.kind, x: round(pr.x), y: round(pr.y), z: round(pr.z), radius: 0 }); }
+    }
     if ((p.mapVote || p.modeVote) && match.phase === 'ended') io.emit('mapVotes', voteInfo());     // a leaving voter takes their votes with them
     if (tdm()) rebalanceTeams();                                          // Phase 8: keep the teams within one player of each other
     if (currentChampionId === socket.id) currentChampionId = null;        // Phase 6: the crown does not outlive its owner
@@ -776,6 +934,7 @@ setInterval(() => {
     else if (t >= match.endsAt) endRound('time');
   } else if (t >= match.intermissionEnds) startRound();
   lootTick(t);
+  stepProjectiles(t);
   if ((scoreAcc += 1000 / TICK_RATE) >= 1000) { scoreAcc = 0; io.emit('scores', scoreboard()); }
 
   if (players.size < 2) return;
