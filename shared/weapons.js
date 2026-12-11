@@ -201,6 +201,7 @@ export const WEAPONS = {
     falloff: { start: 25, end: 85, min: 0.5 }, range: 240,
     recoil: { pattern: [[0.55, 0.25], [0.6, -0.25]], decay: 5 },
     burstReset: 0.35, tracer: '#ffae42', adsFov: 60,
+    revUp: 0.65,   // barrel wind-up (s): trigger must be held this long before the first round; resets on release / switch / reload
   },
   // RPG-7: single-shot rocket launcher. `projectile: 'rocket'` -> the server spawns a physical rocket (42 m/s, no gravity) instead of a hitscan
   //  trace; it explodes on impact / max range: linear splash falloff over `splashRadius`, shoves everything in range (the shooter too) `knockback` m/s.

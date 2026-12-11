@@ -8,7 +8,7 @@ import { surfaceHeight } from '../shared/movement.js';
 import { traceShot, resolveOrigin } from '../shared/combat.js';
 import {
   getStats, reloadTime, spreadDeg, spreadDir, damageAtRange, startingLoadout, newWeaponInstance, WEAPONS,
-  LOOT, CONSUMABLES, rollRarity, rollWeaponId, rollConsumable, MATCH, STREAK_LABELS,
+  RARITY_ORDER, LOOT, CONSUMABLES, rollRarity, rollWeaponId, rollConsumable, MATCH, STREAK_LABELS,
   MODES, MODE_ORDER, MODE_LIST, DEFAULT_MODE, isModeId, modeKillLimit, TEAMS, TEAM_IDS, GUNGAME_LADDER,
 } from '../shared/weapons.js';
 
@@ -36,6 +36,7 @@ const RESPAWN_MS = 3000;
 const HISTORY_MS = 1000;          // position history kept for lag compensation
 const MAX_REWIND_MS = 400;
 const FIRE_SLACK_MS = 50;         // tolerance for network jitter on fire-rate checks
+const REV_GAP_MS = 250;           // a gap this long between shots of a rev-up weapon (minigun) = fresh trigger pull -> wind-up required again
 const COMBAT_LOCK_MS = 5000;      // 'unstuck' (K) is refused this long after taking/dealing damage
 
 // Explosives (grenades + rockets). Server-authoritative: projectiles are simulated in the 20 Hz tick loop, clients only render them.
@@ -540,6 +541,11 @@ function handleFire(socket, p, d) {
   if (p.burstLeft > 0 && !(st.burstCount > 1)) p.burstLeft = 0;
   if (p.burstLeft > 0 && t > p.nextFire + 400) { p.burstLeft = 0; p.nextFire = Math.max(p.nextFire, p.volleyEnd || 0); }   // abandoned volley: fresh trigger pull, full cooldown
   if (t + FIRE_SLACK_MS < p.nextFire) return;            // fire-rate cap (semi/auto/pump cooldown; mid-volley = burstDelay)
+  if (st.revUp && t - p.lastShot > REV_GAP_MS) {         // fresh trigger pull: barrels must have spun up (client reports how long it held the trigger)
+    const since = t - Math.max(p.lastShot, p.revFrom || 0);   // the pull cannot have started before the last shot / switch / reload end
+    const held = Math.min(Number.isFinite(d.rv) ? d.rv : 0, since + FIRE_SLACK_MS);
+    if (held + FIRE_SLACK_MS < st.revUp * 1000) return;
+  }
   const base = Math.max(p.nextFire, t - FIRE_SLACK_MS);
   if (st.burstCount > 1) {
     const bd = st.burstDelay * 1000;
@@ -836,6 +842,23 @@ io.on('connection', (socket) => {
         }
       }
       socket.emit('toast', `Player "${raw.slice(5).trim()}" not found`);
+      return;
+    }
+
+    if (lower.startsWith('give ')) {
+      const [, weaponId, rarityArg] = raw.split(/\s+/);
+      const rarity = (rarityArg || 'common').toLowerCase();
+      if (!weaponId || !Object.prototype.hasOwnProperty.call(WEAPONS, weaponId.toLowerCase())) {
+        socket.emit('toast', `Unknown weapon "${weaponId || ''}"`);
+        return;
+      }
+      if (!RARITY_ORDER.includes(rarity)) {
+        socket.emit('toast', `Unknown rarity "${rarity}" (${RARITY_ORDER.join('/')})`);
+        return;
+      }
+      const id = weaponId.toLowerCase();
+      spawnLoot({ kind: 'weapon', w: newWeaponInstance(id, rarity) }, p.state.x, p.state.y, p.state.z, DROP_TTL_MS, null);
+      socket.emit('toast', `Spawned ${WEAPONS[id].name} (${rarity})`);
     }
   });
 
@@ -878,7 +901,7 @@ io.on('connection', (socket) => {
     const slot = d && d.slot | 0;
     if (!p || p.dead || slot < 0 || slot > 2 || slot === p.slot || !p.weapons[slot]) return;
     cancelBurst(p);
-    p.slot = slot; p.reloadEnd = 0; p.burst = 0;
+    p.slot = slot; p.reloadEnd = 0; p.burst = 0; p.revFrom = now();
     const st = getStats(p.weapons[slot].id, p.weapons[slot].rarity);
     p.nextFire = Math.max(p.nextFire, now() + st.draw * 1000);
     socket.broadcast.emit('weapon', { id: p.id, w: p.weapons[slot].id, r: p.weapons[slot].rarity });
@@ -924,7 +947,7 @@ setInterval(() => {
       const st = getStats(W.id, W.rarity);
       const take = Math.min(st.mag - W.mag, W.reserve);
       W.mag += take; W.reserve -= take;
-      p.reloadEnd = 0;
+      p.reloadEnd = 0; p.revFrom = t;
       io.to(p.id).emit('ammo', { slot: p.reloadSlot, mag: W.mag, reserve: W.reserve, reloaded: true });
     }
   }
