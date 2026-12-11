@@ -61,6 +61,7 @@ let inv = [null, null, null], slot = 0, healSlot = null;
 let lastWheel = 0;
 let nextFire = 0, reloadEnd = 0, burst = 0, lastShotAt = 0, shotIdx = 0, lastEmptyClick = 0;
 let grenades = 0, lastThrowAt = 0;   // frag grenade stack (server-authoritative, mirrored from the `grenades` event) + client-side throw throttle
+let revK = 0, revHeldMs = 0;   // minigun wind-up: 0..1 over `st.revUp` s while the trigger is held; `revHeldMs` is sent with each shot for the server check
 let burstLeft = 0, burstNextAt = 0;   // true burst fire: follow-up shots still queued in the current volley + when the next one is due
 const _ws = new Map();                                // memoised: stats are immutable and read every frame
 const wstats = (w) => { const k = w.id + ':' + w.rarity; let st = _ws.get(k); if (!st) { st = getStats(w.id, w.rarity); _ws.set(k, st); } return st; };
@@ -245,7 +246,7 @@ $('play').addEventListener('click', () => {
 
 function applyLoadout(weapons, s) {
   inv = weapons; slot = s;
-  reloadEnd = 0; nextFire = 0; burst = 0; shotIdx = 0; burstLeft = 0; burstNextAt = 0;
+  reloadEnd = 0; nextFire = 0; burst = 0; shotIdx = 0; burstLeft = 0; burstNextAt = 0; revK = 0; revHeldMs = 0;
   const w = inv[slot];
   if (w) myChar.setWeapon(w.id, w.rarity, 0.01); else myChar.setWeapon(null);
   buildHotbar(); updateHud();
@@ -438,7 +439,7 @@ socket.on('inv', ({ weapons, slot: s, keepState }) => {
   const prevSlot = slot;
   inv = weapons; slot = s;
   if (keepState) { buildHotbar(); updateHud(); return; }           // ammo-pack refill: nothing else changes
-  reloadEnd = 0; burst = 0; shotIdx = 0; burstLeft = 0; burstNextAt = 0; myChar.cancelReload();
+  reloadEnd = 0; burst = 0; shotIdx = 0; burstLeft = 0; burstNextAt = 0; revK = 0; revHeldMs = 0; myChar.cancelReload();
   const w = inv[slot];
   if (w) { myChar.setWeapon(w.id, w.rarity, wstats(w).draw); nextFire = Math.max(nextFire, performance.now() + wstats(w).draw * 1000); if (slot !== prevSlot) SFX.pickup(); }
   else myChar.setWeapon(null);
@@ -501,7 +502,7 @@ function startReload() {
   const st = wstats(w);
   if (w.mag >= st.mag || w.reserve <= 0) return;
   const dur = reloadTime(st, w.mag);
-  burstLeft = 0; burstNextAt = 0;
+  burstLeft = 0; burstNextAt = 0; revK = 0; revHeldMs = 0;
   reloadEnd = performance.now() + dur * 1000 + 60;   // small margin: server finishes ~half an RTT later than we do
   myChar.reload(dur);
   SFX.reload();
@@ -538,7 +539,7 @@ function updatePrompt() {
 }
 function switchTo(n) {
   if (n === slot || !inv[n] || dead) return;
-  slot = n; reloadEnd = 0; burst = 0; burstLeft = 0; burstNextAt = 0;
+  slot = n; reloadEnd = 0; burst = 0; burstLeft = 0; burstNextAt = 0; revK = 0; revHeldMs = 0;
   const w = inv[n], st = wstats(w);
   nextFire = Math.max(nextFire, performance.now() + st.draw * 1000);
   myChar.setWeapon(w.id, w.rarity, st.draw);
@@ -555,6 +556,15 @@ function drawShotEnd(from, e, color, fromServer = false) {
   fx.tracer(from, _to, color);
   if (e[3] === 1) fx.impact(_to, [e[4], e[5], e[6]], 'world');
   else if (e[3] === 2 && fromServer) fx.impact(_to, [0, 0.4, 0], 'player');
+}
+
+// Minigun wind-up: while the trigger is held (and the gun is usable) revK climbs 0..1 over `revUp` s; anything else drops it back to 0.
+function updateRev(dt) {
+  const w = inv[slot], st = w && wstats(w);
+  const on = !!(st && st.revUp && mouseHeld && !dead && !reloadEnd && w.mag > 0);
+  revK = on ? Math.min(1, revK + dt / st.revUp) : 0;
+  revHeldMs = on ? revHeldMs + dt * 1000 : 0;
+  if (revK > 0) myChar.setRev(revK);
 }
 
 function tryFire(now) {
@@ -574,6 +584,7 @@ function tryFire(now) {
       else if (now - lastEmptyClick > 300) { SFX.empty(); lastEmptyClick = now; }
       return;
     }
+    if (st.revUp && revK < 1) return;                    // minigun: still winding up
   }
   fireQueuedAt = -1e9;
   if (followUp) { burstLeft--; burstNextAt = now + st.burstDelay * 1000; }
@@ -655,7 +666,7 @@ function tryFire(now) {
   rcT.p = Math.min(0.7, rcT.p + kp * rm); rcT.y += ky * rm;
   recoilDecay = st.recoil.decay;
 
-  socket.emit('fire', { o, d: f, seed, t: serverNow() - rtt / 2 - 90, ads });
+  socket.emit('fire', { o, d: f, seed, t: serverNow() - rtt / 2 - 90, ads, rv: Math.round(revHeldMs) });
   updateHud();
 }
 
@@ -1069,6 +1080,7 @@ function frame(now) {
       myChar.group.visible = camDist > 1.1;
     }
 
+    updateRev(dt);
     if (!dead && locked() && roundLive()) tryFire(now);          // no shooting during the round-end intermission
     if (reloadEnd && now >= reloadEnd) finishReloadLocal();
 

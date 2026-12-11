@@ -175,6 +175,7 @@ export function createCharacter(colorHex, name = null, fx = null) {
       cur.draw(drawTime);
     },
     fire() { if (cur) cur.fire(); },
+    setRev(k) { if (cur) cur.setRev(k); },
     reload(dur) { if (cur) cur.reload(dur); },
     cancelReload() { if (cur) cur.cancelReload(); },
     // Sniper scope glint: shown while this (remote) player is scoped in with the sniper. Sits at the scope / muzzle height on the aim

@@ -609,6 +609,7 @@ export class WeaponRig {
     if (this.ejectOnFire) this.fx.ejectShell(this.eject, this.ejectType);
     if (this.pump) this.pumpT = -0.22;                                    // pump cycles shortly after the shot
   }
+  setRev(k) { if (this.spinner && k > 0) this.spinV = Math.max(this.spinV, 38 * k); }   // minigun wind-up: barrels spool up with the held trigger (k 0..1) before the first round
   reload(dur) { this.reloadT = 0; this.reloadDur = dur; this.magDropped = false; this.pumpT = -1; }
   cancelReload() {
     this.reloadT = -1;
