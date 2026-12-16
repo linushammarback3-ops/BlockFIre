@@ -1,0 +1,760 @@
+diff --git a/HANDOFF.md b/HANDOFF.md
+index 7d2086c..7b82190 100644
+--- a/HANDOFF.md
++++ b/HANDOFF.md
+@@ -1,6 +1,6 @@
+-# Blockfire: Handoff Notes (state after Phase 9A Zombies foundation + Phase 8 + TTK pass 2 / 16 weapons)
++# Blockfire: Handoff Notes (state after Phase 9B Outpost map + doors, Phase 9A Zombies foundation + Phase 8 + TTK pass 2 / 16 weapons)
+ 
+-Written so another dev/AI can continue with only this file and the code. Read sections 1-2 first, 4 for what Phase 4 added, **4b for Phase 6 (champion cosmetics)**, **4c for Phase 7 (multi-map)**, **4d for Phase 8 (Team Deathmatch)**, **4e for the TTK rebalance + 8 new weapon archetypes (current weapon numbers live there)**, **4f for Phase 9A (Zombies PvE mode foundation: first-person camera, points, passive regen)**, 9 before touching anything.
++Written so another dev/AI can continue with only this file and the code. Read sections 1-2 first, 4 for what Phase 4 added, **4b for Phase 6 (champion cosmetics)**, **4c for Phase 7 (multi-map)**, **4d for Phase 8 (Team Deathmatch)**, **4e for the TTK rebalance + 8 new weapon archetypes (current weapon numbers live there)**, **4f for Phase 9A (Zombies PvE mode foundation: first-person camera, points, passive regen)**, **4g for Phase 9B (Outpost arena, purchasable doors)**, 9 before touching anything.
+ NOTE: the code also contains Gun Game (`MODES.gungame`, `gg()`), frag grenades (`grenades`, `throwGrenade`, `projSpawn/projPos/projExplode`) and extra weapons (minigun, rpg) that older sections of this file do not describe; read the code for those.
+ 
+ ## 1. What the project is
+@@ -201,7 +201,47 @@ Real server with `BF_MODE=zombies BF_TEST=1`, fake clock, fake clients: mode reg
+ - The podium vote keys are bound to 1-4 only (maps 1-2, modes 3-4 + heal key); with 4 modes the 5th / 6th mode (Gun Game / Zombies) can only be voted by clicking. Pre-existing for Gun Game; Zombies makes it a bit more visible.
+ - Phase 9B hooks: award `ZOMBIES.hitPoints / killPoints / headKillPoints` through `addPoints`, spend points (negative `addPoints`), buy Mule Kick (`p.perks.add('mulekick'); applyPerks(p)` then extend `p.weapons`), raise `match.wave`, zombie damage must call `applyDamage` (which stamps `lastHurtAt`) and downed players are handled by `eliminate` / the wipe check. Revive / respawn-in-round logic would have to replace the "no respawn in Zombies" rule in the main loop.
+ 
++## 4g. Phase 9B: Zombies arena "Outpost" (training loops) + purchasable doors
++Still **no zombies / waves**: points are not awarded by anything yet, so with the 500 start nobody can afford a door in normal play until hit / kill points are wired up.
++
++### Map (shared/map.js, `buildOutpost`)
++- `MAPS.outpost`: name "Outpost", `BOUNDS 75`, `zombiesOnly: true`, `lootCrates: []`, `pads: []`, 4 spawns (x = -9/-3/3/9, z = 64), `corridor { x: 20, z0: 10, z1: 35 }`.
++- `ZOMBIES_MAP_ID = 'outpost'`. `MAP_ORDER` / `MAP_LIST` now **skip `zombiesOnly` maps** (FFA / TDM / Gun Game rotation + vote are unchanged); `isMapId('outpost')` is still true. Every other map has `doors: []`.
++- North = -z. Dividing walls x = +-28 (2 m thick) and z = 0 (between them), 12 m high with a solid lintel over each door.
++
++| zone | area | loop |
++|---|---|---|
++| 0 Spawn Courtyard | x -27..27, z 1..75 | around the 8 x 8 monument at (0, 38), 4 low crates |
++| 1 East Wing | x 29..75 | two 10 x 32 decks (3 m) + 6 m catwalk bridge (y 2.6..3, walk under) = figure-8; ramps at z = +-43 |
++| 2 West Wing | x -75..-29 | mirror of zone 1 |
++| 3 Vault Hall | x -27..27, z -75..-1 | around the 14 x 14 vault core at (0, -38), 4 pillars, 2 low walls |
++
++| door | at (x, z) | cost | zones |
++|---|---|---|---|
++| A | (28, 38) | 750 | 0 - 1 |
++| B | (-28, 38) | 750 | 0 - 2 |
++| C | (28, -38) | 1250 | 1 - 3 |
++| D | (-28, -38) | 1250 | 2 - 3 |
++
++All four open = one outer ring 0 - 1 - 3 - 2 - 0 on top of the per-zone loops. **Layout rule (tested):** two ground-level solids either touch or are >= 6 m apart. Keep it when adding cover.
++
++### Door system
++- Data: `doors: [{ id, x, z, w, d, y0: 0, y1: 4.2, cost, zones: [from, to], color }]`, 1.2 m thick, 8 m wide.
++- shared/map.js: `setOpenDoors(ids)`, `getOpenDoors()` (array copy), `isDoorOpen(id)`, `doorDistance(door, x, z)` (XZ distance to the footprint). **One active set**, so door ids must stay unique if a second map ever gets doors.
++- `blocked()`, `surfaceHeight()` (movement.js) and `rayWorld()` (combat.js) test closed doors separately; `SOLID_CACHE` holds static solids only. `traceShot` / `resolveOrigin` / grenades inherit this through `rayWorld`.
++- Server: `match.openDoors` (Set), pushed to shared with `setOpenDoors` on every change, cleared in `startRound()`. `buyDoor()` checks Zombies, alive, live round, door on the current map, not open, `doorDistance < 3.5` and feet below `y1`, `points >= cost` (else toast "Not enough points").
++- Forced map: `nextMapId()` returns `outpost` whenever the next mode is Zombies (map votes ignored; `nextMapName` shows Outpost), and `BF_MODE=zombies` starts there. Leaving Zombies restarts the normal rotation at compound. `voteMap` rejects `outpost`.
++- Client: world.js builds gate meshes inside `arena` (`world.doorMeshes`: id -> `{ mesh, edges }`, `world.setDoorOpen(id, open)` toggles visibility + camera collider, disposes nothing). main.js `syncDoors(ids)` (after `applyMap`) on `init`, `roundStart`, `doorOpened`; `updatePrompt` shows `[E] Open Door ($cost)` within 3.2 m, red if unaffordable; `E` sends `buyDoor`. `SFX.buy()` plays on `doorOpened` (quieter with distance for other buyers). No new lights, no additive meshes.
++- Movement stays client-trusted (as with walls): the server does not reject a modified client that walks through a closed door.
++
++### Protocol additions (Phase 9B)
++Client -> server: `buyDoor { id }`. Server -> client: `doorOpened { id, by }`; `openDoors: [ids]` on `init` and `roundStart`.
++
++### Tests
++Suite 11, **zombies-doors** (registry, 6 m lane rule, per-door flood fill, collision / raycast / movement closed vs open, catwalk run, real-server purchase validation, late join, relock, forced map, client prompt). **world** also checks the door meshes. No existing assertion changed. **No browser playtest yet:** check gate look, lintels, deck ramps and lane feel by eye.
++
+ ## 5. Protocol (server <-> client)
++Phase 9B additions: client->server `buyDoor{id}`; server->client `doorOpened{id,by}`, `openDoors[]` on init / roundStart (see 4g).
+ Phase 9A additions: server->client `points{id,points}` and Zombies fields on init / respawn / scores / roundInfo (see 4f).
+ Phase 8 additions: client->server `voteMode{id}`; server->client `teamScores{red,blue}`, `myModeVote(id)`, `team` on init.players/playerJoined/scores rows, `mapVotes` carries mode fields (see 4d).
+ Client -> server: join, state(30 Hz), fire{o,d,seed,t,ads}, reload, switch{slot}, interact{k:'crate'|'loot', id}, dropWeapon, unstuck, timeSync(ack), ping. (unchanged)
+diff --git a/public/js/audio.js b/public/js/audio.js
+index 8c9afe4..702f233 100644
+--- a/public/js/audio.js
++++ b/public/js/audio.js
+@@ -61,6 +61,12 @@ export const SFX = {
+   crate() { noise(0.5, 0.25, 900, 2); tone(0.25, 300, 900, 0.3, 'triangle'); setTimeout(() => tone(0.2, 700, 1400, 0.25, 'sine'), 120); },
+   pickup() { tone(0.25, 520, 780, 0.09, 'square'); setTimeout(() => tone(0.22, 780, 1040, 0.12, 'square'), 80); },
+   drop() { noise(0.3, 0.08, 1200, 2); },
++  // Purchase: mechanical clunk, then a two-note register "cha-ching". vol 0..1 (distance attenuation done by caller).
++  buy(vol = 1) {
++    noise(0.6 * vol, 0.12, 500, 1.2, 'lowpass'); tone(0.5 * vol, 140, 55, 0.14, 'square');
++    setTimeout(() => { noise(0.25 * vol, 0.05, 4200, 3); tone(0.22 * vol, 1319, 1330, 0.12, 'triangle'); }, 110);
++    setTimeout(() => tone(0.24 * vol, 1760, 1775, 0.32, 'triangle'), 200);
++  },
+   draw(vol = 1) { noise(0.3 * vol, 0.06, 2000, 3); },
+   hit(head) { tone(head ? 0.45 : 0.3, head ? 1500 : 1000, head ? 1100 : 800, 0.07, 'square'); },
+   kill() { tone(0.4, 700, 1400, 0.12, 'square'); setTimeout(() => tone(0.4, 1000, 1800, 0.15, 'square'), 90); },
+diff --git a/public/js/main.js b/public/js/main.js
+index 5c28711..9c413b8 100644
+--- a/public/js/main.js
++++ b/public/js/main.js
+@@ -4,7 +4,7 @@ import { C, createPlayerState, stepPlayer } from '/shared/movement.js';
+ import { traceShot, resolveOrigin } from '/shared/combat.js';
+ import { getStats, reloadTime, spreadDeg, spreadDir, recoilKick, RARITY, ADS, CONSUMABLES, tracerColor, MATCH, TEAMS, WEAPONS } from '/shared/weapons.js';
+ import { buildWorld } from './world.js';
+-import { setActiveMap, DEFAULT_MAP_ID } from '/shared/map.js';
++import { setActiveMap, getMap, setOpenDoors, getOpenDoors, doorDistance, DEFAULT_MAP_ID } from '/shared/map.js';
+ import { createCharacter } from './character.js';
+ import { WeaponRig, FX } from './weapons.js';
+ import { SFX } from './audio.js';
+@@ -207,6 +207,12 @@ function applyMap(id) {
+   mapId = id; setActiveMap(id); world.setMap(id); loot.reset();
+   return true;
+ }
++// Phase 9B: mirror the server's open doors into shared collision (prediction + tracers) and the arena meshes. Call after applyMap().
++function syncDoors(ids = []) {
++  setOpenDoors(ids);
++  const open = new Set(ids);
++  for (const d of getMap(mapId).doors) world.setDoorOpen(d.id, open.has(d.id));
++}
+ function applyChampion(id) {
+   if (id === undefined) return;
+   championId = id ?? null;
+@@ -256,7 +262,7 @@ function applyLoadout(weapons, s) {
+   buildHotbar(); updateHud();
+ }
+ 
+-socket.on('init', ({ id, spawn, players, weapons, slot: s, hp: h, shield: sh, heal, grenades: g0, serverTime, crates, loot: lootList, round: rinfo, champion, mapId: mapId0, points: pts0, maxHp: mhp0 }) => {
++socket.on('init', ({ id, spawn, players, weapons, slot: s, hp: h, shield: sh, heal, grenades: g0, serverTime, crates, loot: lootList, round: rinfo, champion, mapId: mapId0, points: pts0, maxHp: mhp0, openDoors }) => {
+   myId = id;
+   healSlot = heal || null; grenades = g0 | 0;
+   const mine = players.find((p) => p.id === id);
+@@ -266,6 +272,7 @@ socket.on('init', ({ id, spawn, players, weapons, slot: s, hp: h, shield: sh, he
+   Object.assign(me, createPlayerState(spawn.x, spawn.y, spawn.z));
+   prev = { x: me.x, y: me.y, z: me.z };
+   applyMap(mapId0 ?? rinfo?.mapId);                                  // Phase 7: build the server's current arena before anything is placed in it
++  syncDoors(openDoors);                                              // Phase 9B
+   teamById.clear(); players.forEach((p) => teamById.set(p.id, p.team ?? null));
+   players.forEach(addRemote);
+   applyChampion(champion ?? rinfo?.champion ?? null);
+@@ -456,6 +463,13 @@ socket.on('inv', ({ weapons, slot: s, keepState }) => {
+ socket.on('vitals', ({ hp: h, shield: s }) => { hp = h; shield = s; updateHud(); });
+ socket.on('points', ({ id, points }) => { pointsById.set(id, points | 0); if (isZm() && id === myId) updateLeader(); });     // Phase 9A
+ socket.on('heal', ({ heal }) => { healSlot = heal; buildHotbar(); });
++socket.on('doorOpened', ({ id, by }) => {                              // Phase 9B
++  syncDoors([...getOpenDoors(), id]);
++  const door = getMap(mapId).doors.find((d) => d.id === id);
++  if (!door) return;
++  SFX.buy(by === myId ? 1 : Math.max(0.2, 1 - doorDistance(door, me.x, me.z) / 80));
++  toast(by === myId ? `Door opened (-$${door.cost})` : `${remotes.get(by)?.name ?? 'A teammate'} opened a door`);
++});
+ socket.on('died', ({ byName, w, respawnIn, x, y, z }) => {
+   dead = true; mouseHeld = false; adsHeld = false; burstLeft = 0; burstNextAt = 0;
+   deathUntil = performance.now() + respawnIn; deathPos = { x, y, z }; deathAngle = yaw;
+@@ -481,6 +495,7 @@ socket.on('roundStart', (info) => {
+   fx.clearProjs(); grenades = 0; buildHotbar();                      // in-flight grenades / rockets and the grenade stack never carry over
+   const switched = applyMap(info.mapId);                             // Phase 7: new arena? (sent before the respawn teleport)
+   if (switched && info.crates) info.crates.forEach((c) => loot.addCrate(c));
++  syncDoors(info.openDoors);                                         // Phase 9B: relock (also when the map did not change)
+   myMapVote = null; myModeVote = null;
+   applyRound(info); applyChampion(info.champion); applyTeams();                 // Phase 8: the new round may be TDM (or FFA again)
+   buildHotbar(); updateHud();                                                    // Phase 9A: ... or Zombies (no shield bar / heal slot)
+@@ -532,13 +547,32 @@ function cycleWeapon() {
+ // Pump / bolt cycle sound a moment after the shot (shotgun pump, sniper bolt).
+ const cycleSfx = (id, vol) => setTimeout(() => (id === 'sniper' ? SFX.bolt(vol) : SFX.pump(vol)), id === 'sniper' ? 450 : 250);
+ let promptTarget = null;
+-function interact() { if (promptTarget) socket.emit('interact', { k: promptTarget.k, id: promptTarget.id }); }
++function interact() {
++  if (!promptTarget) return;
++  if (promptTarget.k === 'door') socket.emit('buyDoor', { id: promptTarget.id });   // Phase 9B: server validates reach + points
++  else socket.emit('interact', { k: promptTarget.k, id: promptTarget.id });
++}
++// Phase 9B: nearest closed door within reach (Zombies), or null.
++const DOOR_PROMPT_REACH = 3.2;
++function nearestDoor() {
++  let best = null, bd = DOOR_PROMPT_REACH;
++  const open = new Set(getOpenDoors());
++  for (const d of getMap(mapId).doors) {
++    if (open.has(d.id) || me.y >= d.y1) continue;
++    const dist = doorDistance(d, me.x, me.z);
++    if (dist <= bd) { bd = dist; best = { k: 'door', id: d.id, cost: d.cost }; }
++  }
++  return best;
++}
+ function updatePrompt() {
+   const el = $('prompt');
+-  promptTarget = (dead || !roundLive() || isGg() || isZm()) ? null : loot.nearest(me.x, me.y, me.z);
++  promptTarget = (dead || !roundLive() || isGg()) ? null : isZm() ? nearestDoor() : loot.nearest(me.x, me.y, me.z);
+   if (!promptTarget) { el.style.display = 'none'; return; }
+   let html;
+-  if (promptTarget.k === 'crate') html = '<b>E</b> Open loot crate';
++  if (promptTarget.k === 'door') {
++    const text = `Open Door ($${promptTarget.cost})`;
++    html = `<b>E</b> ${myPoints() < promptTarget.cost ? `<span style="color:#ff5a4d">${text}</span>` : text}`;
++  } else if (promptTarget.k === 'crate') html = '<b>E</b> Open loot crate';
+   else if (promptTarget.data.kind === 'item') {
+     const c = CONSUMABLES[promptTarget.data.type];
+     html = `<b>E</b> Pick up <span style="color:${c.color}">${c.name}</span>`;
+diff --git a/public/js/world.js b/public/js/world.js
+index 1f8e6e2..5f14cbb 100644
+--- a/public/js/world.js
++++ b/public/js/world.js
+@@ -96,6 +96,7 @@ export function buildWorld(scene, mapId = DEFAULT_MAP_ID) {
+ 
+   // ---- the arena for one map ----
+   let arena = null, chev = null, padRings = [], curId = null;
++  const doorMeshes = new Map();   // Phase 9B: door id -> { mesh, edges } of the current arena
+ 
+   function disposeArena() {
+     if (!arena) return;
+@@ -106,7 +107,7 @@ export function buildWorld(scene, mapId = DEFAULT_MAP_ID) {
+       const ms = Array.isArray(o.material) ? o.material : o.material ? [o.material] : [];
+       for (const m of ms) { if (done.has(m)) continue; done.add(m); if (m.map && !done.has(m.map)) { done.add(m.map); m.map.dispose(); } m.dispose(); }
+     });
+-    arena = null; chev = null; padRings = []; colliders.length = 0;
++    arena = null; chev = null; padRings = []; doorMeshes.clear(); colliders.length = 0;
+   }
+ 
+   function buildArena(id) {
+@@ -161,6 +162,25 @@ export function buildWorld(scene, mapId = DEFAULT_MAP_ID) {
+       edges.position.copy(mesh.position); edges.rotation.copy(mesh.rotation); add(edges);
+     }
+ 
++    // ---- doors (Phase 9B): steel-banded gates, opaque Lambert only (no lights / additive). Closed until setDoorOpen(). ----
++    if (M.doors.length) {
++      const gateTex = TEX.metal(), bandMat = new THREE.MeshLambertMaterial({ color: '#2b2f36' }), signMat = new THREE.MeshLambertMaterial({ color: '#ffb703' });
++      for (const d of M.doors) {
++        const h = d.y1 - d.y0;
++        const mesh = new THREE.Mesh(worldUV(new THREE.BoxGeometry(d.w, h, d.d), d.w, h, d.d, 2), new THREE.MeshLambertMaterial({ map: gateTex, color: d.color }));
++        mesh.position.set(d.x, (d.y0 + d.y1) / 2, d.z);
++        mesh.castShadow = mesh.receiveShadow = true;
++        // steel bands + a yellow "buy" plate, children of the gate so they hide with it (they stand slightly proud of both faces)
++        for (const y of [-h * 0.32, h * 0.32]) { const band = new THREE.Mesh(new THREE.BoxGeometry(d.w + 0.16, 0.28, d.d - 0.1), bandMat); band.position.set(0, y, 0); mesh.add(band); }
++        for (let k = -3; k <= 3; k += 2) { const bar = new THREE.Mesh(new THREE.BoxGeometry(d.w + 0.1, h - 0.1, 0.18), bandMat); bar.position.set(0, 0, k * d.d / 8); mesh.add(bar); }
++        const plate = new THREE.Mesh(new THREE.BoxGeometry(d.w + 0.24, 0.5, 1.4), signMat); plate.position.set(0, -0.2, 0); mesh.add(plate);
++        add(mesh); colliders.push(mesh);
++        const edges = new THREE.LineSegments(new THREE.EdgesGeometry(mesh.geometry), lineMat);
++        edges.position.copy(mesh.position); add(edges);
++        doorMeshes.set(d.id, { mesh, edges });
++      }
++    }
++
+     // ---- jump pads: emissive scrolling chevrons + launch column ----
+     chev = TEX.chevron(); chev.repeat.set(1, 1.5);
+     const baseMat = new THREE.MeshStandardMaterial({ color: '#10242b', metalness: 0.6, roughness: 0.4 });
+@@ -179,8 +199,21 @@ export function buildWorld(scene, mapId = DEFAULT_MAP_ID) {
+   }
+ 
+   buildArena(mapId);
++  // Show / hide one door and add / remove it from the camera colliders. Nothing is disposed (the arena owns it until setMap).
++  function setDoorOpen(id, open) {
++    const d = doorMeshes.get(id);
++    if (!d) return false;
++    d.mesh.visible = d.edges.visible = !open;
++    const i = colliders.indexOf(d.mesh);
++    if (open && i >= 0) colliders.splice(i, 1);
++    else if (!open && i < 0) colliders.push(d.mesh);
++    return true;
++  }
++
+   return {
+     colliders,
++    doorMeshes,
++    setDoorOpen,
+     get mapId() { return curId; },
+     // Switch to another map (no-op when it is already built). Everything of the old arena is disposed first.
+     setMap(id) {
+diff --git a/server/index.js b/server/index.js
+index 0e8118c..a5eb6b1 100644
+--- a/server/index.js
++++ b/server/index.js
+@@ -3,7 +3,7 @@ import { createServer } from 'http';
+ import { Server } from 'socket.io';
+ import path from 'path';
+ import { fileURLToPath } from 'url';
+-import { MAP_ORDER, MAP_LIST, DEFAULT_MAP_ID, getMap, setActiveMap, isMapId } from '../shared/map.js';
++import { MAP_ORDER, MAP_LIST, DEFAULT_MAP_ID, ZOMBIES_MAP_ID, getMap, setActiveMap, isMapId, setOpenDoors, doorDistance } from '../shared/map.js';
+ import { surfaceHeight } from '../shared/movement.js';
+ import { traceShot, resolveOrigin } from '../shared/combat.js';
+ import {
+@@ -83,16 +83,18 @@ function safeSpawn(self, opts = {}) {
+ // Phase 8: `mode` ('ffa' | 'tdm') is chosen per round like the map (voted on the podium; no votes / ties keep the current mode). BF_MODE picks the
+ // first round's mode (default ffa). `teamScore` = team kills this round (persists when players leave); reset by startRound().
+ const START_MODE = isModeId(process.env.BF_MODE) ? process.env.BF_MODE : DEFAULT_MODE;
+-const match = { n: 1, phase: 'live', endsAt: now() + MATCH.roundMs, intermissionEnds: 0, result: null, mapId: DEFAULT_MAP_ID, mode: START_MODE, teamScore: { red: 0, blue: 0 }, wave: 1 };
++const match = { n: 1, phase: 'live', endsAt: now() + MATCH.roundMs, intermissionEnds: 0, result: null, mapId: START_MODE === 'zombies' ? ZOMBIES_MAP_ID : DEFAULT_MAP_ID, mode: START_MODE, teamScore: { red: 0, blue: 0 }, wave: 1, openDoors: new Set() };
+ const isLive = () => match.phase === 'live';
+ // Phase 7: multi-map. `match.mapId` is the arena of the CURRENT round. startRound() switches to the next map: the one most voted for
+ // during the intermission (voteMap), otherwise simple rotation through MAP_ORDER. The server always passes the id explicitly to the
+ // shared physics functions; setActiveMap() only keeps shared defaults (and tests) in sync.
+ setActiveMap(match.mapId);
++setOpenDoors(match.openDoors);                       // Phase 9B: every door starts closed
+ const curMap = () => getMap(match.mapId);
+ const mapName = (id) => getMap(id).name;
+ const mapVotes = () => { const t = Object.fromEntries(MAP_ORDER.map((id) => [id, 0])); for (const p of players.values()) if (p.mapVote && p.mapVote in t) t[p.mapVote]++; return t; };
+ function nextMapId() {
++  if (nextModeId() === 'zombies') return ZOMBIES_MAP_ID;                  // Phase 9B: Zombies always plays on its own arena; map votes are ignored
+   const t = mapVotes(), max = Math.max(...Object.values(t));
+   const cur = MAP_ORDER.indexOf(match.mapId);
+   const order = MAP_ORDER.map((_, i) => MAP_ORDER[(cur + 1 + i) % MAP_ORDER.length]);      // rotation order starting after the current map
+@@ -196,6 +198,21 @@ function addPoints(p, n) {                                            // n may b
+   sendPoints(p);
+ }
+ 
++// Phase 9B: purchasable doors (Zombies). The first buyer opens the door for everybody until the next round start.
++const DOOR_REACH = 3.5;
++function buyDoor(p, d) {
++  if (!zm() || p.dead || !isLive() || !d) return;
++  const door = curMap().doors.find((q) => q.id === d.id);
++  if (!door || match.openDoors.has(door.id)) return;
++  if (doorDistance(door, p.state.x, p.state.z) >= DOOR_REACH || p.state.y >= door.y1) return;
++  if (p.points < door.cost) { io.to(p.id).emit('toast', 'Not enough points'); return; }
++  addPoints(p, -door.cost);                                              // also broadcasts `points`
++  match.openDoors.add(door.id);
++  setOpenDoors(match.openDoors);
++  io.emit('doorOpened', { id: door.id, by: p.id });
++  io.emit('scores', scoreboard());
++}
++
+ function teleport(p, s, socket) {
+   p.epoch++;
+   p.lastT = now();
+@@ -406,6 +423,7 @@ function startRound() {
+   if (switched) crates = makeCrates(nextId);                             // new arena = new crate list (ids/positions differ)
+   const modeChanged = match.mode !== lastMode;
+   match.teamScore = { red: 0, blue: 0 }; match.wave = 1;
++  match.openDoors.clear(); setOpenDoors(match.openDoors);                // Phase 9B: every door relocks
+   match.n++; match.phase = 'live'; match.endsAt = now() + MATCH.roundMs; match.intermissionEnds = 0; match.result = null;
+   for (const l of [...loot.values()]) removeLoot(l);                     // clear old floor loot (each client gets lootGone)
+   projectiles.length = 0;                                                // in-flight grenades / rockets never carry over (clients drop theirs on roundStart)
+@@ -430,7 +448,7 @@ function startRound() {
+   }
+   // roundStart (with mapId + the new crate list) goes out BEFORE the per-player respawns, so a client has already switched to the new
+   // arena when it is teleported onto the new map's spawn point.
+-  io.emit('roundStart', { ...roundInfo(), crates: crateList() });
++  io.emit('roundStart', { ...roundInfo(), crates: crateList(), openDoors: [...match.openDoors] });
+   for (const p of players.values()) sendRespawn(p);
+   if (zm()) for (const p of players.values()) sendPoints(p);
+   io.emit('scores', scoreboard());
+@@ -797,7 +815,7 @@ io.on('connection', (socket) => {
+       weapons: weaponInfo(p), slot: p.slot, hp: p.hp, shield: p.shield, grenades: p.grenades | 0, serverTime: now(),
+       crates: crateList(),
+       loot: [...loot.values()].map(lootInfo),
+-      round: roundInfo(), champion: currentChampionId, mapId: match.mapId,
++      round: roundInfo(), champion: currentChampionId, mapId: match.mapId, openDoors: [...match.openDoors],
+       ...(zm() ? { points: p.points, maxHp: p.maxHp, maxSlots: p.maxSlots } : {}),
+     });
+     socket.broadcast.emit('playerJoined', publicInfo(p));
+@@ -831,6 +849,7 @@ io.on('connection', (socket) => {
+   });
+ 
+   socket.on('interact', (d) => { const p = players.get(socket.id); if (p) interact(p, d); });
++  socket.on('buyDoor', (d) => { const p = players.get(socket.id); if (p) buyDoor(p, d); });
+   socket.on('useHeal', () => { const p = players.get(socket.id); if (p) useHeal(p); });
+   socket.on('dropWeapon', () => { const p = players.get(socket.id); if (p) dropCurrent(p); });
+   socket.on('throwGrenade', (d) => { const p = players.get(socket.id); if (p) throwGrenade(p, d); });
+@@ -894,7 +913,7 @@ io.on('connection', (socket) => {
+   // Phase 7: map vote, only while the podium is up. One vote per player (re-voting changes it); counted in startRound().
+   socket.on('voteMap', (d) => {
+     const p = players.get(socket.id);
+-    if (!p || match.phase !== 'ended' || !d || !isMapId(d.id)) return;
++    if (!p || match.phase !== 'ended' || !d || !isMapId(d.id) || !MAP_ORDER.includes(d.id)) return;   // zombies-only maps cannot be voted
+     p.mapVote = d.id;
+     socket.emit('myMapVote', d.id);
+     io.emit('mapVotes', voteInfo());
+diff --git a/shared/combat.js b/shared/combat.js
+index 4008a35..af8c9cb 100644
+--- a/shared/combat.js
++++ b/shared/combat.js
+@@ -1,6 +1,6 @@
+ // Shared hitscan math: ray vs map solids (boxes + ramp wedges + ground) and ray vs player hitboxes.
+ // Pure functions on plain arrays [x,y,z]; used by the server (authoritative) and the client (tracer prediction).
+-import { getMap, getActiveMapId, isMapId } from './map.js';
++import { getMap, getActiveMapId, isMapId, isDoorOpen } from './map.js';
+ 
+ export const HIT = { H_STAND: 1.85, H_CROUCH: 1.5, HALF: 0.42, HEAD_HALF: 0.3, HEAD_H: 0.42 };
+ export const playerHeight = (crouch) => (crouch ? HIT.H_CROUCH : HIT.H_STAND);
+@@ -31,6 +31,14 @@ export function getSolids(mapId) {
+   return s;
+ }
+ 
++// Doors change at runtime, so they are NOT part of the cached static solids: only their plane sets are memoised per door object.
++const DOOR_PLANES = new WeakMap();
++function doorPlanes(door) {
++  let p = DOOR_PLANES.get(door);
++  if (!p) DOOR_PLANES.set(door, (p = boxPlanes(door)));
++  return p;
++}
++
+ function clip(planes, o, d, maxT) {
+   let t0 = 0, t1 = maxT, hit = null;
+   for (const pl of planes) {
+@@ -50,6 +58,11 @@ function clip(planes, o, d, maxT) {
+ export function rayWorld(o, d, maxT, mapId) {
+   let best = null;
+   for (const s of getSolids(mapId)) { const h = clip(s, o, d, maxT); if (h && (!best || h.t < best.t)) best = h; }
++  for (const door of getMap(mapId).doors) {
++    if (isDoorOpen(door.id)) continue;
++    const h = clip(doorPlanes(door), o, d, maxT);
++    if (h && (!best || h.t < best.t)) best = h;
++  }
+   if (d[1] < -1e-6 && o[1] > 0) {
+     const t = -o[1] / d[1];
+     if (t <= maxT && (!best || t < best.t)) best = { t, n: [0, 1, 0] };
+diff --git a/shared/map.js b/shared/map.js
+index 884b720..fe3b3a4 100644
+--- a/shared/map.js
++++ b/shared/map.js
+@@ -241,7 +241,7 @@ function buildCompound() {
+ 
+ 
+   return {
+-    id: 'compound', name: 'Compound', BOUNDS, boxes, ramps, pads, spawns, lootCrates,
++    id: 'compound', name: 'Compound', BOUNDS, boxes, ramps, pads, spawns, lootCrates, doors: [],
+     corridor: { x: 50, z0: -20, z1: 0 },     // always-empty strip used by the scripted tests (stand at x = 50, z in [-20, 0])
+     symmetric: false, theme: { ground: '#ffffff' },
+   };
+@@ -349,18 +349,95 @@ function buildSymmetry() {
+ 
+   // ---- jump pads / spawns are mirrored by pad() / spawn() above ----
+   return {
+-    id: 'symmetry', name: 'Twin Bridges', BOUNDS, boxes, ramps, pads, spawns,
++    id: 'symmetry', name: 'Twin Bridges', BOUNDS, boxes, ramps, pads, spawns, doors: [],
+     lootCrates: lootCrates.map((c, id) => ({ id, ...c })),
+     corridor: { x: 50, z0: -20, z1: 20 },
+     symmetric: true, theme: { ground: '#c4ccd4' },
+   };
+ }
+ 
++// ---------------------------------------------------------------------------------------------------------------------
++// Map 3: "outpost" (Phase 9B, Zombies only). 150 m x 150 m, mirrored left/right. North = -z.
++//
++//      x=-75            -28                  +28              +75
++//   z=-75 +---------------+--------------------+----------------+
++//         |  ZONE 2       |  ZONE 3            |  ZONE 1        |
++//         |  West Wing    D  Vault Hall        C  East Wing     |   C / D at z = -38 (cost 1250)
++//   z=0   |  (figure-8)   +--------------------+  (figure-8)    |
++//         |               B  ZONE 0            A                |   A / B at z = +38 (cost 750)
++//         |               |  Spawn Courtyard   |                |
++//   z=+75 +---------------+--------------------+----------------+
++//
++//   Loops: zone 0 = around the monument; each wing = around two raised decks joined by a catwalk bridge (figure-8 through
++//   the gap under the bridge); zone 3 = around the vault core; all doors open = one outer ring through all four zones.
++//   Rule kept by tests/zombies-doors.test.mjs: two ground-level solids either touch or are >= 6 m apart (no narrow lanes).
++//   Dividing walls are 12 m (with a lintel over each door) so ramp launches / impulse weapons can't skip a door.
++// ---------------------------------------------------------------------------------------------------------------------
++function buildOutpost() {
++  const BOUNDS = 75;
++  const boxes = [], ramps = [], doors = [];
++  const box = (x, z, w, d, y0, y1, color = '#8d99a6', tex = 'concrete') => boxes.push({ x, z, w, d, y0, y1, color, tex });
++  const ramp = (x, z, w, d, h, dir, color = '#c9a66b') => ramps.push({ x, z, w, d, h, dir, color });
++
++  const WALL_H = 12, DOOR_H = 4.2, GAP = 8, OUTER = '#4a525c', DIV = '#6d6257', PILL = '#4b5563', CRATE = '#b07d4f';
++
++  // Boundary walls
++  box(0, -BOUNDS - 1, 2 * BOUNDS + 4, 2, 0, 16, OUTER);
++  box(0, BOUNDS + 1, 2 * BOUNDS + 4, 2, 0, 16, OUTER);
++  box(-BOUNDS - 1, 0, 2, 2 * BOUNDS, 0, 16, OUTER);
++  box(BOUNDS + 1, 0, 2, 2 * BOUNDS, 0, 16, OUTER);
++
++  // Dividing walls at x = +-28 (door gaps at z = +-38) and the courtyard / vault wall at z = 0
++  for (const x of [-28, 28]) {
++    for (const [a, b] of [[-BOUNDS, -38 - GAP / 2], [-38 + GAP / 2, 38 - GAP / 2], [38 + GAP / 2, BOUNDS]]) box(x, (a + b) / 2, 2, b - a, 0, WALL_H, DIV);
++    for (const z of [-38, 38]) box(x, z, 2, GAP, DOOR_H, WALL_H, DIV);                 // lintel over the door gap
++  }
++  box(0, 0, 54, 2, 0, WALL_H, DIV);
++
++  const door = (id, x, z, cost, zones) => doors.push({ id, x, z, w: 1.2, d: GAP, y0: 0, y1: DOOR_H, cost, zones, color: '#7a4a26' });
++  door('A', 28, 38, 750, [0, 1]);
++  door('B', -28, 38, 750, [0, 2]);
++  door('C', 28, -38, 1250, [1, 3]);
++  door('D', -28, -38, 1250, [2, 3]);
++
++  // ---- zone 0: Spawn Courtyard (x -27..27, z 1..75): central monument loop ----
++  box(0, 38, 8, 8, 0, 4, '#7c6f64');
++  box(0, 38, 4, 4, 4, 8, '#9aa0a6');
++  for (const x of [-14, 14]) for (const z of [22, 53]) box(x, z, 2, 2, 0, 1.2, CRATE, 'crate');
++
++  // ---- zones 1 + 2: the wings (x +-29..75): two 3 m decks + catwalk bridge = a figure-8, ramps at both far ends ----
++  for (const s of [1, -1]) {
++    const accent = s > 0 ? '#5b6f8a' : '#5f7a66';
++    for (const sz of [-1, 1]) {
++      box(s * 52, sz * 24, 10, 32, 0, 3, accent, 'metal');                             // deck (|z| 8..40)
++      ramp(s * 52, sz * 43, 10, 6, 3, sz > 0 ? 3 : 2);                                 // ramp up from the far end
++    }
++    box(s * 52, 0, 6, 16, 2.6, 3, '#6f7782', 'metal');                                 // bridge: walk under it, or along the top
++    box(s * 38, 0, 2, 2, 0, 4, PILL); box(s * 66, 0, 2, 2, 0, 4, PILL);
++    for (const x of [38, 66]) for (const z of [-60, 60]) box(s * x, z, 2, 2, 0, 1.2, CRATE, 'crate');
++  }
++
++  // ---- zone 3: Vault Hall (x -27..27, z -75..-1): wide loop around the vault core ----
++  box(0, -38, 14, 14, 0, 6, '#8a7a3a', 'metal');
++  for (const x of [-16, 16]) for (const z of [-56, -20]) box(x, z, 2, 2, 0, 5, PILL);
++  box(0, -62, 10, 1.2, 0, 1.2, '#9aa0a6');
++  box(0, -14, 10, 1.2, 0, 1.2, '#9aa0a6');
++
++  const spawns = [-9, -3, 3, 9].map((x) => ({ x, y: 0, z: 64 }));                      // yaw 0 faces -z: toward the monument
++
++  return {
++    id: 'outpost', name: 'Outpost', BOUNDS, zombiesOnly: true, boxes, ramps, pads: [], spawns, lootCrates: [], doors,
++    corridor: { x: 20, z0: 10, z1: 35 },
++    symmetric: false, theme: { ground: '#b9b0a0' },
++  };
++}
++
+ // ---------------------------------------------------------------------------------------------------------------------
+ // Registry + active map
+ // ---------------------------------------------------------------------------------------------------------------------
+-export const MAPS = { compound: buildCompound(), symmetry: buildSymmetry() };
+-export const MAP_ORDER = Object.keys(MAPS);                 // rotation order
++export const MAPS = { compound: buildCompound(), symmetry: buildSymmetry(), outpost: buildOutpost() };
++export const ZOMBIES_MAP_ID = 'outpost';
++export const MAP_ORDER = Object.keys(MAPS).filter((id) => !MAPS[id].zombiesOnly);   // FFA / TDM / Gun Game rotation + vote
+ export const DEFAULT_MAP_ID = 'compound';
+ export const MAP_LIST = MAP_ORDER.map((id) => ({ id, name: MAPS[id].name }));
+ export const isMapId = (id) => typeof id === 'string' && Object.prototype.hasOwnProperty.call(MAPS, id);
+@@ -375,3 +452,15 @@ export function setActiveMap(id) {
+ }
+ // Resolve an optional map id (undefined / unknown -> the active map). Used by every shared physics function.
+ export const getMap = (id) => (isMapId(id) ? MAPS[id] : MAP);
++
++// ---------------------------------------------------------------------------------------------------------------------
++// Phase 9B: doors. A map's `doors` are boxes that are solid while CLOSED. Which ids are open is one active set (only one
++// arena is live at a time): the server owns it, clients mirror it. blocked() / surfaceHeight() / rayWorld() test closed
++// doors separately from the static solids, so SOLID_CACHE never needs invalidating.
++// ---------------------------------------------------------------------------------------------------------------------
++let openDoors = new Set();
++export function setOpenDoors(ids = []) { openDoors = new Set(ids); }
++export const getOpenDoors = () => [...openDoors];
++export const isDoorOpen = (id) => openDoors.has(id);
++// Horizontal distance from (x, z) to a door's footprint (0 inside it). Shared so the client prompt and server check agree.
++export const doorDistance = (door, x, z) => Math.hypot(Math.max(0, Math.abs(x - door.x) - door.w / 2), Math.max(0, Math.abs(z - door.z) - door.d / 2));
+diff --git a/shared/movement.js b/shared/movement.js
+index a30968b..d07f2c3 100644
+--- a/shared/movement.js
++++ b/shared/movement.js
+@@ -1,7 +1,7 @@
+ // Source-engine-style movement: ground friction, air strafing, SKILL-BASED manual bhop, uncapped speed.
+ // Pure functions, no dependencies, so the same code can run on the client (prediction)
+ // and later on the server (authoritative validation).
+-import { getMap } from './map.js';
++import { getMap, isDoorOpen } from './map.js';
+ 
+ export const C = {
+   TICK: 1 / 60,
+@@ -83,6 +83,7 @@ export function surfaceHeight(x, z, maxY, mapId) {
+   const M = getMap(mapId);
+   let g = 0;
+   for (const b of M.boxes) if (b.y1 <= maxY && b.y1 > g && overlapsXZ(b, x, z)) g = b.y1;
++  for (const b of M.doors) if (b.y1 <= maxY && b.y1 > g && overlapsXZ(b, x, z) && !isDoorOpen(b.id)) g = b.y1;
+   for (const r of M.ramps) { const h = rampHeight(r, x, z); if (h >= 0 && h <= maxY && h > g) g = h; }
+   return g;
+ }
+@@ -95,6 +96,7 @@ export function blocked(x, z, y, height, mapId, fromX, fromZ) {
+   const M = getMap(mapId);
+   const top = y + C.STEP;
+   for (const b of M.boxes) if (b.y1 > top && b.y0 < y + height && overlapsXZ(b, x, z)) return true;
++  for (const b of M.doors) if (b.y1 > top && b.y0 < y + height && overlapsXZ(b, x, z) && !isDoorOpen(b.id)) return true;
+   for (const r of M.ramps) {
+     const rh = rampHeight(r, x, z);
+     if (rh <= top) continue;
+diff --git a/tests/run-all.mjs b/tests/run-all.mjs
+index aa0e63a..401d99c 100644
+--- a/tests/run-all.mjs
++++ b/tests/run-all.mjs
+@@ -10,6 +10,7 @@
+ //  8. tdm-server    : Phase 8 Team Deathmatch on the real server (team balance, friendly fire, win condition, spawns, mode vote, rebalance)
+ //  9. tdm-hud       : Phase 8 TDM HUD in a vm with a fake DOM (team score strip, scoreboard grouping, podium, mode vote, team-tint wiring)
+ // 10. zombies-core  : Phase 9A Zombies foundation on the real server (mode selection, 2-slot loadout, no PvP damage, passive regen, points broadcast, team-wipe round end) + Zombies HUD / first-person camera wiring
++// 11. zombies-doors : Phase 9B outpost layout rules, door collision / raycast, buyDoor on the real server, relock on reset, client prompt
+ import fs from 'fs'; import os from 'os'; import path from 'path'; import { spawnSync } from 'child_process'; import { fileURLToPath } from 'url';
+ const root = path.join(path.dirname(fileURLToPath(import.meta.url)), '..'), T = path.join(root, 'tests');
+ let bad = 0;
+@@ -63,4 +64,8 @@ run('tdm-hud', root, path.join(T, 'tdm-hud.test.mjs'));
+ d = sandbox(['express', 'socket.io'], [['server', 'server'], ['shared', 'shared'], ['public', 'public']]);
+ fs.cpSync(path.join(T, 'zombies-core.test.mjs'), path.join(d, 'test.mjs'));
+ run('zombies-core', d, 'test.mjs');
++// 11 (same sandbox shape as suite 10)
++d = sandbox(['express', 'socket.io'], [['server', 'server'], ['shared', 'shared'], ['public', 'public']]);
++fs.cpSync(path.join(T, 'zombies-doors.test.mjs'), path.join(d, 'test.mjs'));
++run('zombies-doors', d, 'test.mjs');
+ console.log(bad ? `\n${bad} suite(s) FAILED` : '\nALL SUITES PASSED'); process.exit(bad ? 1 : 0);
+diff --git a/tests/world.test.mjs b/tests/world.test.mjs
+index 5057e06..278a104 100644
+--- a/tests/world.test.mjs
++++ b/tests/world.test.mjs
+@@ -48,4 +48,16 @@ world.update(2);
+ const w2 = buildWorld(new THREE.Scene(), 'symmetry');
+ ok(w2.mapId === 'symmetry' && w2.colliders.length === expectColliders('symmetry'), 'buildWorld(scene, mapId) can start directly on another map');
+ 
++// Phase 9B: door meshes
++const lightsBefore = lights.size, s3 = new THREE.Scene(), w3 = buildWorld(s3, 'outpost'), closed = expectColliders('outpost') + MAPS.outpost.doors.length;
++ok(w3.doorMeshes.size === 4 && w3.colliders.length === closed, 'outpost: 4 door meshes, each a camera collider');
++const gate = w3.doorMeshes.get('A'), before = live.size;
++w3.setDoorOpen('A', true); w3.setDoorOpen('A', true);
++ok(!gate.mesh.visible && !gate.edges.visible && !w3.colliders.includes(gate.mesh) && w3.colliders.length === closed - 1, 'open: mesh + edges hidden, collider removed (idempotent)');
++w3.setDoorOpen('A', false); w3.setDoorOpen('A', false);
++ok(gate.mesh.visible && gate.edges.visible && w3.colliders.length === closed && live.size === before, 'closed again: restored once, nothing disposed');
++ok(w3.setDoorOpen('nope', true) === false && lights.size === lightsBefore + 2, 'unknown id is ignored; outpost adds no lights beyond the usual 2');
++const gateGeo = gate.mesh.geometry; w3.setMap('compound');
++ok(w3.doorMeshes.size === 0 && gateGeo.disposed, 'map switch clears the door map and disposes the gates');
++
+ console.log(fails ? `\n${fails} WORLD TEST(S) FAILED` : '\nALL WORLD TESTS PASSED'); process.exit(fails ? 1 : 0);
+diff --git a/tests/zombies-doors.test.mjs b/tests/zombies-doors.test.mjs
+new file mode 100644
+index 0000000..4b37548
+--- /dev/null
++++ b/tests/zombies-doors.test.mjs
+@@ -0,0 +1,170 @@
++// Phase 9B: "outpost" Zombies arena + purchasable doors.
++//  1. registry + layout rules (6 m lanes, per-door connectivity)   2. collision / raycast / movement, closed vs open
++//  3. real server: buyDoor validation, point deduction, broadcast, late join, relock on round reset, mode switching
++//  4. client E prompt + buyDoor wiring (main.js functions in a vm)
++import fs from 'fs'; import vm from 'vm';
++const realNow = Date.now.bind(Date); let off = 0; Date.now = () => realNow() + off;   // fake clock
++process.env.PORT = '0'; process.env.BF_MODE = 'zombies'; process.env.BF_TEST = '1';
++await import('./server/index.js');
++const io = globalThis.__io, T = globalThis.__bfTest;
++const Map9 = await import('./shared/map.js');
++const { MAPS, MAP_ORDER, MAP_LIST, setOpenDoors, getOpenDoors, doorDistance, isMapId } = Map9;
++const { blocked, stepPlayer, createPlayerState, C } = await import('./shared/movement.js');
++const { rayWorld, resolveOrigin, getSolids } = await import('./shared/combat.js');
++const { MATCH } = await import('./shared/weapons.js');
++const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
++const adv = async (ms) => { off += ms; await sleep(90); };
++let fails = 0; const ok = (c, m) => { console.log((c ? 'PASS ' : 'FAIL ') + m); if (!c) fails++; };
++const ev = (s, name) => s.log.filter((l) => l[0] === name).map((l) => l[1]);
++const M = MAPS.outpost, door = Object.fromEntries(M.doors.map((d) => [d.id, d]));
++const serverDoors = getOpenDoors();                                         // state the server set on startup
++
++// ---------- 1. registry + layout ----------
++ok(isMapId('outpost') && M.zombiesOnly && M.BOUNDS === 75 && M.name === 'Outpost', 'outpost is registered: BOUNDS 75, zombiesOnly');
++ok(!MAP_ORDER.includes('outpost') && !MAP_LIST.some((m) => m.id === 'outpost'), 'outpost is not in the FFA / TDM rotation or vote list');
++ok(MAPS.compound.doors.length === 0 && MAPS.symmetry.doors.length === 0 && M.doors.length === 4, 'only outpost has doors (4)');
++ok(['A:750:0>1', 'B:750:0>2', 'C:1250:1>3', 'D:1250:2>3'].join() === M.doors.map((d) => `${d.id}:${d.cost}:${d.zones.join('>')}`).join(), 'door costs and zone links');
++ok(M.doors.every((d) => d.y0 === 0 && d.y1 === 4.2 && d.color === '#7a4a26' && Math.max(d.w, d.d) >= 6), 'doors: 0..4.2 m, >= 6 m wide');
++ok(M.spawns.length === 4 && M.spawns.every((s) => Math.abs(s.x) < 27 && s.z > 1), '4 spawns, all in the courtyard');
++
++// every pair of ground-level solids either touches or leaves a >= 6 m lane
++const rects = [...M.boxes.filter((b) => b.y0 < C.STAND_H && b.y1 > C.STEP), ...M.ramps];
++const gap = (a, b) => Math.hypot(Math.max(0, Math.abs(a.x - b.x) - (a.w + b.w) / 2), Math.max(0, Math.abs(a.z - b.z) - (a.d + b.d) / 2));
++const narrow = [];
++for (let i = 0; i < rects.length; i++) for (let j = i + 1; j < rects.length; j++) { const g = gap(rects[i], rects[j]); if (g > 1e-6 && g < 6 - 1e-6) narrow.push([rects[i].x, rects[i].z, rects[j].x, rects[j].z, g]); }
++ok(narrow.length === 0, `no lane narrower than 6 m ${narrow.length ? JSON.stringify(narrow.slice(0, 4)) : ''}`);
++
++// walk flood fill (1 m grid, ground level)
++const zoneOf = (x, z) => (x > 29 ? 1 : x < -29 ? 2 : Math.abs(x) < 27 ? (z > 1 ? 0 : z < -1 ? 3 : -1) : -1);
++function flood(open) {
++  setOpenDoors(open);
++  const free = (x, z) => Math.abs(x) < 75 && Math.abs(z) < 75 && !blocked(x, z, 0, C.STAND_H, 'outpost');
++  const start = [M.spawns[0].x, M.spawns[0].z], seen = new Set([start.join()]), q = [start];
++  while (q.length) {
++    const [x, z] = q.pop();
++    for (const [dx, dz] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) { const k = `${x + dx},${z + dz}`; if (!seen.has(k) && free(x + dx, z + dz)) { seen.add(k); q.push([x + dx, z + dz]); } }
++  }
++  const zones = [...new Set([...seen].map((k) => zoneOf(...k.split(',').map(Number))).filter((n) => n >= 0))].sort().join();
++  let total = 0; for (let x = -74; x <= 74; x++) for (let z = -74; z <= 74; z++) if (free(x, z)) total++;
++  return { zones, reached: seen.size, total };
++}
++ok(flood([]).zones === '0', 'all doors closed: only the courtyard is reachable');
++ok(flood(['A']).zones === '0,1' && flood(['B']).zones === '0,2', 'A opens the East Wing only, B the West Wing only');
++ok(flood(['A', 'C']).zones === '0,1,3' && flood(['B', 'D']).zones === '0,2,3', 'A+C and B+D each reach the Vault Hall');
++ok(flood(['C', 'D']).zones === '0', 'C / D alone open nothing from spawn');
++const all = flood(['A', 'B', 'C', 'D']);
++ok(all.zones === '0,1,2,3' && all.reached === all.total, `all open: every free cell is connected, no sealed pockets (${all.reached}/${all.total})`);
++
++// ---------- 2. collision / raycast / movement ----------
++const walk = (x, z, yaw, secs, onTick) => {
++  const p = createPlayerState(x, 0, z); p.grounded = true;
++  for (let i = 0; i < secs * 60; i++) { stepPlayer(p, { fwd: 1, right: 0, jump: false, crouch: false, sprint: false, yaw }, C.TICK, 'outpost'); onTick?.(p); }
++  return p;
++};
++setOpenDoors([]);
++const solids = getSolids('outpost');
++const shot = () => rayWorld([20, 1.5, 38], [1, 0, 0], 20, 'outpost');
++ok(blocked(28, 38, 0, C.STAND_H, 'outpost') && Math.abs(shot().t - 7.4) < 1e-6 && shot().n[0] === -1, 'closed door blocks movement and rays (hit at its face)');
++ok(walk(22, 38, -Math.PI / 2, 2).x < 27.01, 'walking into a closed door stops at it');
++const eye = [26, 1.55, 38], muzzle = [28.8, 1.55, 38];
++ok(resolveOrigin(muzzle, eye, 'outpost') === eye, 'a muzzle poked through a closed door falls back to the eye');
++setOpenDoors(['A']);
++ok(!blocked(28, 38, 0, C.STAND_H, 'outpost') && shot() === null, 'open door: no collision, the ray passes through');
++ok(walk(22, 38, -Math.PI / 2, 2).x > 30, 'walking through the open doorway reaches the East Wing');
++ok(resolveOrigin(muzzle, eye, 'outpost') === muzzle, 'open door: the muzzle origin is accepted');
++ok(blocked(-28, 38, 0, C.STAND_H, 'outpost'), 'opening A leaves B closed');
++ok(rayWorld([20, 6, 38], [1, 0, 0], 20, 'outpost').t < 8, 'the lintel above the door stays solid');
++ok(getSolids('outpost') === solids, 'static SOLID_CACHE is untouched by door changes');
++setOpenDoors([]);
++ok(shot() !== null, 'closing again restores the hit');
++{ // catwalk: up the south ramp, along deck + bridge + deck, down the north ramp
++  let minOnDeck = 9;
++  const p = walk(52, 56, 0, 14, (q) => { if (Math.abs(q.z) < 39.5) minOnDeck = Math.min(minOnDeck, q.y); });
++  ok(Math.abs(minOnDeck - 3) < 1e-6 && p.z < -46 && p.y === 0, `catwalk runs end to end at 3 m (min ${minOnDeck}, end z ${p.z.toFixed(1)})`);
++  ok(!blocked(52, 0, 0, C.STAND_H, 'outpost'), 'the figure-8 crossing under the bridge is walkable');
++}
++
++// ---------- 3. server ----------
++const S = {}, epoch = {};
++const join = async (n) => { S[n] = io.connect('id' + n); S[n].send('join', { name: n }); epoch[n] = 0; await sleep(40); };
++const track = () => { for (const n of Object.keys(S)) for (const l of S[n].log) if ((l[0] === 'respawn' || l[0] === 'correct') && l[1].epoch > epoch[n]) epoch[n] = l[1].epoch; };
++const P = (n) => T.players.get('id' + n);
++const move = async (n, x, z) => { await adv(3000); track(); S[n].send('state', { x, y: 0, z, vx: 0, vy: 0, vz: 0, yaw: 0, pitch: 0, crouch: false, grounded: true, e: epoch[n] }); await sleep(20); };
++const buy = async (n, id) => { S[n].send('buyDoor', { id }); await sleep(40); };
++const give = (n, pts) => T.addPoints(P(n), pts);
++const wipe = async () => { for (const p of T.players.values()) if (!p.dead) T.eliminate(p, p, null, false); await adv(100); };
++const nextRound = async () => { await adv(MATCH.intermissionMs + 500); await sleep(60); };
++const untouched = (n, pts) => P(n).points === pts && T.match.openDoors.size === 0 && ev(S[n], 'doorOpened').length === 0;
++
++ok(serverDoors.length === 0 && T.match.mapId === 'outpost', 'BF_MODE=zombies starts on outpost with all doors closed');
++await join('A'); await join('B');
++const init = ev(S.A, 'init')[0];
++ok(init.mapId === 'outpost' && Array.isArray(init.openDoors) && init.openDoors.length === 0, 'init: mapId outpost, openDoors []');
++ok([P('A'), P('B')].every((p) => M.spawns.some((s) => s.x === p.state.x && s.z === p.state.z)), 'players spawn on courtyard spawns');
++
++await move('A', 25, 38);
++await buy('A', 'A');
++ok(untouched('A', 500) && ev(S.A, 'toast').includes('Not enough points'), 'insufficient funds (500 < 750): rejected, nothing deducted');
++give('A', 1000);                                                            // 1500
++await move('A', 23.8, 38); await buy('A', 'A');
++ok(untouched('A', 1500), 'out of reach (3.6 m): rejected');
++await move('A', 24, 38);
++P('A').dead = true; await buy('A', 'A'); P('A').dead = false;
++ok(untouched('A', 1500), 'a downed player cannot buy');
++await buy('A', 'Z'); S.A.send('buyDoor'); S.A.send('buyDoor', null); await buy('A', 'C');
++ok(untouched('A', 1500), 'unknown id, empty payload and a far door are rejected');
++S.A.log.length = 0; S.B.log.length = 0;
++await buy('A', 'A');                                                        // 3.4 m
++ok(P('A').points === 750 && T.match.openDoors.has('A') && getOpenDoors().join() === 'A', 'purchase: 750 deducted, door A open on the server');
++ok(['A', 'B'].every((n) => ev(S[n], 'doorOpened').some((d) => d.id === 'A' && d.by === 'idA')), 'doorOpened { id, by } reaches everybody');
++ok(ev(S.B, 'points').some((p) => p.id === 'idA' && p.points === 750) && ev(S.B, 'scores').at(-1).find((r) => r.id === 'idA').points === 750, 'updated points + scores are broadcast');
++give('B', 1000); await move('B', 25, 38); await buy('B', 'A');
++ok(P('B').points === 1500, 'buying an already open door charges nothing');
++await join('L');
++ok(ev(S.L, 'init')[0].openDoors.join() === 'A', 'a late joiner gets openDoors in init');
++
++await wipe();
++S.B.send('buyDoor', { id: 'B' }); await move('B', -25, 38); await buy('B', 'B');
++ok(!T.match.openDoors.has('B'), 'no purchases once the round has ended');
++S.A.send('voteMap', { id: 'outpost' });
++ok(P('A').mapVote === null, 'voteMap refuses the zombies-only map');
++S.A.log.length = 0; await nextRound();
++const rs = ev(S.A, 'roundStart').at(-1);
++ok(rs && rs.openDoors.length === 0 && rs.mapId === 'outpost' && T.match.openDoors.size === 0 && getOpenDoors().length === 0 && blocked(28, 38, 0, C.STAND_H, 'outpost'),
++  'round reset relocks every door (roundStart.openDoors = [])');
++
++// zombies -> ffa -> zombies
++await wipe();
++for (const n of ['A', 'B', 'L']) S[n].send('voteMode', { id: 'ffa' });
++await nextRound();
++ok(T.match.mode === 'ffa' && T.match.mapId === 'compound' && ev(S.A, 'roundStart').at(-1).maps.every((m) => m.id !== 'outpost'), 'voting FFA leaves outpost for the normal rotation');
++P('A').points = 5000; await move('A', 25, 38); await buy('A', 'A');
++ok(T.match.openDoors.size === 0 && P('A').points === 5000, 'buyDoor is ignored outside Zombies');
++S.A.send('adminCmd', { cmd: 'limpan' }); await sleep(40);
++for (const n of ['A', 'B', 'L']) { S[n].send('voteMap', { id: 'symmetry' }); S[n].send('voteMode', { id: 'zombies' }); }
++await sleep(40);
++ok(ev(S.A, 'mapVotes').at(-1).next === 'outpost', 'with Zombies winning the mode vote, the next map shows as outpost');
++await nextRound();
++ok(T.match.mode === 'zombies' && T.match.mapId === 'outpost', 'Zombies forces outpost even when another map was voted');
++
++// ---------- 4. client ----------
++const main = fs.readFileSync('./public/js/main.js', 'utf8');
++const code = main.slice(main.indexOf('let promptTarget'), main.indexOf('function switchTo'));
++const sent = [], el = { style: {}, innerHTML: '' };
++const ctx = { $: () => el, socket: { emit: (e, d) => sent.push([e, d.id, d.k]) }, me: { x: 25, y: 0, z: 38 }, dead: false, roundLive: () => true, isGg: () => false, isZm: () => true,
++  pts: 500, mapId: 'outpost', getMap: Map9.getMap, getOpenDoors, doorDistance, loot: { nearest: () => null }, inv: [], slot: 0 };
++ctx.myPoints = () => ctx.pts;
++vm.createContext(ctx); vm.runInContext(code, ctx);
++const prompt = () => { el.innerHTML = ''; vm.runInContext('updatePrompt()', ctx); return el.style.display === 'none' ? '' : el.innerHTML; };
++setOpenDoors([]);
++ok(prompt().includes('Open Door ($750)') && prompt().includes('color:#ff5a4d'), 'prompt shows the price, tinted red when unaffordable');
++ctx.pts = 900;
++ok(prompt().includes('<b>E</b>') && !prompt().includes('color:'), 'affordable: no red tint');
++vm.runInContext('interact()', ctx);
++ok(sent.length === 1 && sent[0][0] === 'buyDoor' && sent[0][1] === 'A', 'E sends buyDoor { id }');
++ctx.me.x = 23.9; ok(prompt() === '', 'no prompt beyond 3.2 m');
++ctx.me.x = 25; ctx.dead = true; ok(prompt() === '', 'no prompt while down'); ctx.dead = false;
++setOpenDoors(['A']); ok(prompt() === '', 'no prompt for an open door');
++ok((main.match(/syncDoors\(/g) || []).length === 4 && /socket\.on\('doorOpened'[\s\S]{0,400}SFX\.buy/.test(main), 'doors are synced on init / roundStart / doorOpened, which plays SFX.buy');
++
++console.log(fails ? `\n${fails} ZOMBIES DOOR TEST(S) FAILED` : '\nALL ZOMBIES DOOR TESTS PASSED'); process.exit(fails ? 1 : 0);

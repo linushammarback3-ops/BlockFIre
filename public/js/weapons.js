@@ -573,17 +573,192 @@ function buildRPG() {
   return { group: g, muzzle, eject, mag, trim: [trim], ejectType: 'small', ejectOnFire: false };
 }
 
+// ---------------------------------------------------------------- Phase 9D: Zombies arsenal
+// All six follow the contract above (origin = right-hand grip, barrel -Z). Muzzle distances from the grip (limit 1.43): raygun 0.72, wunderwaffe 1.18,
+// thompson 0.9, galil 1.14, ppsh 0.9, hk21 1.3. Zero lights / additive meshes: glow = static emissive materials created once per model.
+const CylY = (parent, r, h, mat, x = 0, y = 0, z = 0, seg = 10) => {            // cylinder along Y (vacuum tubes, drum hubs)
+  const m = new THREE.Mesh(new THREE.CylinderGeometry(r, r, h, seg), mat);
+  m.position.set(x, y, z); m.castShadow = true; parent.add(m); return m;
+};
+const CylX = (parent, r, w, mat, x = 0, y = 0, z = 0, seg = 18) => {            // cylinder along X (round drums)
+  const m = new THREE.Mesh(new THREE.CylinderGeometry(r, r, w, seg), mat);
+  m.rotation.z = Math.PI / 2; m.position.set(x, y, z); m.castShadow = true; parent.add(m); return m;
+};
+
+// Ray Gun: retro atomic-age raygun. Chrome streamlined body, swept rust-orange fins, glowing green coil rings + emitter, power cell under the barrel.
+function buildRaygun() {
+  const g = new THREE.Group(), trim = std('#ffffff', 0.3, 0.4, { emissive: '#ffffff', emissiveIntensity: 0.55 });
+  const chrome = std('#c9d1d9', 0.95, 0.2), fin = std('#b4492a', 0.5, 0.45), glow = std('#39ff14', 0.2, 0.4, { emissive: '#39ff14', emissiveIntensity: 1.1 });
+  B(g, 0.075, 0.1, 0.34, chrome, 0, 0.03, -0.1);                          // streamlined body
+  B(g, 0.077, 0.012, 0.22, trim, 0, 0.086, -0.1);                         // rarity trim line
+  B(g, 0.06, 0.14, 0.075, MAT.poly, 0, -0.085, 0.06, 0.28);               // grip
+  B(g, 0.012, 0.012, 0.1, MAT.poly, 0, -0.04, -0.1);                      // trigger guard
+  B(g, 0.01, 0.03, 0.012, MAT.dark, 0, -0.022, -0.075);                   // trigger
+  Cyl(g, 0.032, 0.3, chrome, 0, 0.035, -0.42);                            // barrel
+  for (let i = 0; i < 4; i++) Cyl(g, 0.045, 0.02, glow, 0, 0.035, -0.3 - i * 0.075);   // glowing coil rings
+  Cyl(g, 0.022, 0.1, glow, 0, 0.035, -0.66);                              // emitter
+  for (let i = 0; i < 3; i++) {                                           // swept atomic fins (top + both sides)
+    B(g, 0.012, 0.09 - i * 0.015, 0.1, fin, 0, 0.12 - i * 0.008, -0.12 - i * 0.12, -0.25);
+    for (const sx of [-1, 1]) B(g, 0.07 - i * 0.012, 0.012, 0.09, fin, sx * 0.07, 0.035, -0.2 - i * 0.12);
+  }
+  B(g, 0.014, 0.1, 0.14, fin, 0, 0.1, 0.12, 0.35);                        // rear tail fin
+  const mag = grp(g, 0, -0.1, -0.2);                                      // power cell
+  B(mag, 0.05, 0.09, 0.08, MAT.dark, 0, 0, 0); B(mag, 0.054, 0.02, 0.084, glow, 0, 0.0, 0); B(mag, 0.054, 0.012, 0.084, trim, 0, 0.05, 0);
+  const muzzle = grp(g, 0, 0.035, -0.72), eject = grp(g, 0.04, 0.05, -0.02);
+  return { group: g, muzzle, eject, mag, trim: [trim], metals: [chrome], ejectType: 'small', ejectOnFire: false };
+}
+
+// Wunderwaffe DG-2: walnut stock, bakelite receiver with a rack of glowing vacuum tubes on top, copper coil sleeve, and three tesla prongs at the muzzle.
+function buildWunderwaffe() {
+  const g = new THREE.Group(), trim = std('#ffffff', 0.3, 0.4, { emissive: '#ffffff', emissiveIntensity: 0.55 });
+  const bake = std('#1b1d22', 0.3, 0.5), copper = std('#b87333', 0.9, 0.3), tube = std('#00f5ff', 0.2, 0.3, { emissive: '#00f5ff', emissiveIntensity: 1.0 });
+  B(g, 0.09, 0.12, 0.5, bake, 0, 0.02, -0.12);                            // receiver
+  B(g, 0.092, 0.012, 0.3, trim, 0, 0.086, -0.12);                         // rarity trim line
+  B(g, 0.06, 0.14, 0.075, MAT.wood, 0, -0.1, 0.06, 0.28);                 // grip
+  B(g, 0.014, 0.012, 0.1, MAT.poly, 0, -0.058, -0.1);                     // trigger guard
+  B(g, 0.01, 0.03, 0.012, MAT.dark, 0, -0.038, -0.075);                   // trigger
+  B(g, 0.07, 0.13, 0.3, MAT.wood, 0, -0.02, 0.42, 0.06);                  // stock
+  B(g, 0.074, 0.15, 0.025, MAT.dark, 0, -0.02, 0.58);                     // butt plate
+  for (let i = 0; i < 4; i++) {                                           // vacuum tube rack
+    CylY(g, 0.016, 0.1, tube, -0.027 + (i % 2) * 0.054, 0.15, -0.02 - Math.floor(i / 2) * 0.16);
+    CylY(g, 0.02, 0.012, MAT.steel, -0.027 + (i % 2) * 0.054, 0.098, -0.02 - Math.floor(i / 2) * 0.16);
+  }
+  Cyl(g, 0.045, 0.4, copper, 0, 0.025, -0.58);                            // copper coil sleeve
+  for (let i = 0; i < 6; i++) Cyl(g, 0.052, 0.014, MAT.steel, 0, 0.025, -0.42 - i * 0.07);   // coil rings
+  Cyl(g, 0.026, 0.2, MAT.steel, 0, 0.025, -0.98);                         // barrel
+  for (const [px, py, rz] of [[0, 0.06, 0], [-0.05, -0.02, 0.5], [0.05, -0.02, -0.5]]) {   // tesla prongs
+    const pr = B(g, 0.012, 0.012, 0.16, MAT.steel, px, py, -1.1); pr.rotation.z = rz;
+    B(g, 0.02, 0.02, 0.02, tube, px * 1.2, py * 1.2, -1.19);              // prong tip
+  }
+  const mag = grp(g, 0, -0.1, -0.22);                                     // capacitor can
+  B(mag, 0.07, 0.09, 0.1, MAT.dark, 0, 0, 0); B(mag, 0.074, 0.012, 0.104, tube, 0, 0.0, 0); B(mag, 0.074, 0.012, 0.104, trim, 0, 0.03, 0);
+  const muzzle = grp(g, 0, 0.025, -1.18), eject = grp(g, 0.046, 0.03, -0.05);
+  return { group: g, muzzle, eject, mag, trim: [trim], ejectType: 'small', ejectOnFire: false };
+}
+
+// M1A1 Thompson: walnut stock + foregrip, finned barrel with Cutts compensator, vertical foregrip, 50-round drum. Muzzle 0.9 m.
+function buildThompson() {
+  const g = new THREE.Group(), trim = std('#ffffff', 0.3, 0.4, { emissive: '#ffffff', emissiveIntensity: 0.55 });
+  B(g, 0.075, 0.1, 0.42, MAT.gun, 0, 0.02, -0.12);                        // receiver
+  B(g, 0.077, 0.012, 0.28, trim, 0, 0.076, -0.12);                        // rarity trim line
+  B(g, 0.004, 0.035, 0.08, MAT.dark, 0.038, 0.03, -0.1);                  // ejection port
+  B(g, 0.056, 0.13, 0.065, MAT.wood, 0, -0.095, 0.04, 0.26);              // pistol grip
+  B(g, 0.012, 0.012, 0.09, MAT.poly, 0, -0.048, -0.1);                    // trigger guard
+  B(g, 0.01, 0.03, 0.012, MAT.dark, 0, -0.03, -0.075);                    // trigger
+  B(g, 0.08, 0.075, 0.22, MAT.wood, 0, 0.0, -0.44);                       // wooden fore-end
+  B(g, 0.03, 0.09, 0.04, MAT.wood, 0, -0.07, -0.42);                      // vertical foregrip
+  Cyl(g, 0.02, 0.25, MAT.steel, 0, 0.025, -0.7);                          // barrel
+  for (let i = 0; i < 6; i++) Cyl(g, 0.03, 0.012, MAT.steel, 0, 0.025, -0.6 - i * 0.03);   // cooling fins
+  B(g, 0.036, 0.036, 0.07, MAT.dark, 0, 0.025, -0.86);                    // Cutts compensator
+  B(g, 0.03, 0.02, 0.014, MAT.dark, 0, 0.07, 0.1);                        // rear sight
+  B(g, 0.014, 0.02, 0.014, MAT.dark, 0, 0.07, -0.78);                     // front sight
+  B(g, 0.07, 0.11, 0.3, MAT.wood, 0, -0.03, 0.3, 0.08);                   // stock
+  B(g, 0.076, 0.13, 0.02, MAT.dark, 0, -0.035, 0.46);                     // butt plate
+  const bolt = grp(g, 0.04, 0.035, -0.06); B(bolt, 0.012, 0.025, 0.05, MAT.brass);   // charging handle
+  const mag = grp(g, 0, -0.15, -0.14);                                    // 50-round drum
+  CylX(mag, 0.095, 0.07, MAT.dark); CylX(mag, 0.098, 0.014, trim); CylX(mag, 0.04, 0.076, MAT.steel); B(mag, 0.05, 0.07, 0.06, MAT.dark, 0, 0.1, 0);
+  const muzzle = grp(g, 0, 0.025, -0.9), eject = grp(g, 0.042, 0.035, -0.08);
+  return { group: g, muzzle, eject, mag, slide: bolt, slideTravel: 0.05, trim: [trim], ejectType: 'small', ejectOnFire: true };
+}
+
+// Galil: stamped receiver with carry handle, short polymer handguard, birdcage flash hider, side-folding tubular stock (folded flat along the right side). Muzzle 1.14 m.
+function buildGalil() {
+  const g = new THREE.Group(), trim = std('#ffffff', 0.3, 0.4, { emissive: '#ffffff', emissiveIntensity: 0.55 });
+  B(g, 0.07, 0.1, 0.5, MAT.gun, 0, 0.02, -0.1);                           // receiver
+  B(g, 0.072, 0.012, 0.3, trim, 0, 0.076, -0.1);                          // rarity trim line
+  B(g, 0.004, 0.04, 0.1, MAT.dark, 0.036, 0.03, -0.05);                   // ejection port
+  B(g, 0.056, 0.14, 0.07, MAT.poly, 0, -0.095, 0.05, 0.3);                // pistol grip
+  B(g, 0.012, 0.012, 0.1, MAT.poly, 0, -0.05, -0.1);                      // trigger guard
+  B(g, 0.01, 0.03, 0.012, MAT.dark, 0, -0.03, -0.075);                    // trigger
+  B(g, 0.08, 0.085, 0.26, MAT.poly, 0, 0.02, -0.48);                      // polymer handguard
+  for (let i = 0; i < 3; i++) for (const sx of [-1, 1]) B(g, 0.004, 0.035, 0.03, MAT.dark, sx * 0.041, 0.02, -0.4 - i * 0.07);   // vents
+  Cyl(g, 0.017, 0.3, MAT.steel, 0, 0.03, -0.85);                          // barrel
+  Cyl(g, 0.026, 0.1, MAT.dark, 0, 0.03, -1.05);                           // birdcage flash hider
+  B(g, 0.02, 0.04, 0.02, MAT.dark, 0, 0.06, -0.97);                       // front sight post
+  B(g, 0.03, 0.05, 0.3, MAT.steel, 0, 0.098, -0.1);                       // carry handle
+  B(g, 0.03, 0.06, 0.03, MAT.steel, 0, 0.074, 0.04); B(g, 0.03, 0.06, 0.03, MAT.steel, 0, 0.074, -0.24);   // handle posts
+  B(g, 0.03, 0.03, 0.03, MAT.steel, 0.045, 0.02, 0.18);                   // stock hinge
+  Cyl(g, 0.009, 0.3, MAT.steel, 0.055, 0.04, 0.33);                       // folded stock tube (right side)
+  Cyl(g, 0.009, 0.3, MAT.steel, 0.055, -0.03, 0.33);
+  B(g, 0.016, 0.1, 0.03, MAT.dark, 0.055, 0.005, 0.49);                   // butt plate
+  const bolt = grp(g, 0.04, 0.035, -0.02); B(bolt, 0.012, 0.03, 0.06, MAT.brass);   // charging handle
+  const mag = grp(g, 0, -0.14, -0.14);                                    // curved box mag
+  B(mag, 0.046, 0.2, 0.07, MAT.dark, 0, 0, 0, 0.1); B(mag, 0.05, 0.012, 0.075, MAT.steel, 0, -0.105, 0.01); B(mag, 0.05, 0.012, 0.072, trim, 0, 0.0, 0);
+  const muzzle = grp(g, 0, 0.03, -1.14), eject = grp(g, 0.04, 0.035, -0.05);
+  return { group: g, muzzle, eject, mag, slide: bolt, slideTravel: 0.055, trim: [trim], ejectType: 'rifle', ejectOnFire: true };
+}
+
+// PPSh-41: perforated barrel jacket (a row of dark slots), stamped receiver, wooden stock, big 71-round drum. Muzzle 0.9 m.
+function buildPPSh() {
+  const g = new THREE.Group(), trim = std('#ffffff', 0.3, 0.4, { emissive: '#ffffff', emissiveIntensity: 0.55 });
+  B(g, 0.07, 0.095, 0.36, MAT.gun, 0, 0.02, -0.1);                        // receiver
+  B(g, 0.072, 0.012, 0.24, trim, 0, 0.072, -0.1);                         // rarity trim line
+  B(g, 0.004, 0.035, 0.07, MAT.dark, 0.036, 0.03, -0.08);                 // ejection port
+  B(g, 0.055, 0.13, 0.065, MAT.wood, 0, -0.09, 0.04, 0.25);               // pistol grip
+  B(g, 0.012, 0.012, 0.09, MAT.poly, 0, -0.045, -0.08);                   // trigger guard
+  B(g, 0.01, 0.03, 0.012, MAT.dark, 0, -0.028, -0.055);                   // trigger
+  Cyl(g, 0.05, 0.36, MAT.steel, 0, 0.03, -0.46);                          // barrel jacket
+  for (let i = 0; i < 6; i++) for (const sx of [-1, 1]) B(g, 0.006, 0.05, 0.025, MAT.dark, sx * 0.049, 0.03, -0.34 - i * 0.055);   // perforations
+  for (let i = 0; i < 5; i++) B(g, 0.03, 0.006, 0.025, MAT.dark, 0, 0.081, -0.36 - i * 0.055);   // top perforations
+  B(g, 0.06, 0.07, 0.08, MAT.dark, 0, 0.03, -0.68);                       // slanted muzzle compensator
+  B(g, 0.02, 0.02, 0.02, MAT.dark, 0, 0.085, -0.7);                       // front sight
+  B(g, 0.036, 0.02, 0.016, MAT.dark, 0, 0.078, 0.02);                     // flip sight
+  B(g, 0.06, 0.12, 0.34, MAT.wood, 0, -0.03, 0.3, 0.05);                  // full-length wooden stock
+  B(g, 0.066, 0.13, 0.02, MAT.dark, 0, -0.03, 0.48);                      // butt plate
+  const bolt = grp(g, 0.036, 0.035, -0.05); B(bolt, 0.012, 0.025, 0.05, MAT.brass);   // cocking handle
+  const mag = grp(g, 0, -0.14, -0.12);                                    // 71-round drum
+  CylX(mag, 0.1, 0.065, MAT.dark); CylX(mag, 0.103, 0.014, trim); CylX(mag, 0.04, 0.07, MAT.steel); B(mag, 0.05, 0.07, 0.06, MAT.dark, 0, 0.1, 0);
+  const muzzle = grp(g, 0, 0.03, -0.9), eject = grp(g, 0.04, 0.035, -0.06);
+  return { group: g, muzzle, eject, mag, slide: bolt, slideTravel: 0.05, trim: [trim], ejectType: 'small', ejectOnFire: true };
+}
+
+// HK21: heavy belt-fed LMG. Boxy receiver with a feed tray + visible brass belt hanging to a belt box, fluted heavy barrel, carry handle, folded bipod, solid polymer stock. Muzzle 1.3 m.
+function buildHK21() {
+  const g = new THREE.Group(), trim = std('#ffffff', 0.3, 0.4, { emissive: '#ffffff', emissiveIntensity: 0.55 });
+  B(g, 0.1, 0.13, 0.52, MAT.gun, 0, 0.015, -0.1);                         // heavy receiver
+  B(g, 0.102, 0.012, 0.34, trim, 0, 0.08, -0.1);                          // rarity trim line
+  B(g, 0.09, 0.03, 0.16, MAT.steel, 0, 0.095, -0.05);                     // feed tray cover
+  B(g, 0.004, 0.045, 0.1, MAT.dark, 0.05, 0.03, 0.0);                     // ejection port
+  B(g, 0.062, 0.15, 0.075, MAT.poly, 0, -0.105, 0.05, 0.3);               // pistol grip
+  B(g, 0.014, 0.012, 0.11, MAT.poly, 0, -0.065, -0.1);                    // trigger guard
+  B(g, 0.01, 0.03, 0.012, MAT.dark, 0, -0.045, -0.075);                   // trigger
+  B(g, 0.1, 0.1, 0.34, MAT.poly, 0, 0.025, -0.55);                        // fore-end
+  for (let i = 0; i < 4; i++) for (const sx of [-1, 1]) B(g, 0.004, 0.05, 0.04, MAT.dark, sx * 0.051, 0.025, -0.44 - i * 0.075);   // perforations
+  Cyl(g, 0.024, 0.34, MAT.steel, 0, 0.025, -0.98);                        // heavy barrel
+  for (let i = 0; i < 3; i++) Cyl(g, 0.03, 0.02, MAT.dark, 0, 0.025, -0.88 - i * 0.1);   // fluting rings
+  Cyl(g, 0.034, 0.1, MAT.dark, 0, 0.025, -1.25);                          // flash hider
+  B(g, 0.03, 0.05, 0.3, MAT.steel, 0, 0.12, -0.28);                       // carry handle
+  for (const sx of [-1, 1]) B(g, 0.01, 0.12, 0.014, MAT.steel, sx * 0.03, -0.06, -0.78);   // folded bipod legs
+  B(g, 0.06, 0.016, 0.08, MAT.dark, 0, -0.025, -0.78);                    // bipod mount
+  B(g, 0.072, 0.15, 0.3, MAT.poly, 0, -0.01, 0.43);                       // stock
+  B(g, 0.078, 0.17, 0.03, MAT.dark, 0, -0.01, 0.6);                       // butt pad
+  for (let i = 0; i < 6; i++) { const b = B(g, 0.016, 0.016, 0.03, MAT.brass, -0.065, -0.01 - i * 0.026, -0.04); b.rotation.z = 0; }   // brass belt hanging off the left of the tray
+  const bolt = grp(g, 0.054, 0.03, -0.03); B(bolt, 0.012, 0.03, 0.07, MAT.brass);   // charging handle
+  const mag = grp(g, 0, -0.17, -0.16);                                    // belt box
+  B(mag, 0.1, 0.16, 0.18, MAT.dark, 0, 0, 0); B(mag, 0.104, 0.014, 0.184, MAT.steel, 0, -0.088, 0); B(mag, 0.104, 0.012, 0.184, trim, 0, 0.02, 0);
+  const muzzle = grp(g, 0, 0.025, -1.3), eject = grp(g, 0.055, 0.03, 0.0);
+  return { group: g, muzzle, eject, mag, slide: bolt, slideTravel: 0.06, trim: [trim], ejectType: 'rifle', ejectOnFire: true };
+}
+
 export const BUILDERS = {
   pistol: buildPistol, ar: buildAR, shotgun: buildShotgun, smg: buildSMG, sniper: buildSniper, heavy_ar: buildHeavyAR, flintlock: buildFlintlock, railgun: buildRailgun,
   burst_ar: buildBurstAR, auto_shotgun: buildAutoShotgun, double_barrel: buildDoubleBarrel, lmg: buildLMG, revolver: buildRevolver, drum_gun: buildDrumGun, dmr: buildDMR, shock_cannon: buildShockCannon,
   minigun: buildMinigun, rpg: buildRPG,
+  raygun: buildRaygun, wunderwaffe: buildWunderwaffe, thompson: buildThompson, galil: buildGalil, ppsh: buildPPSh, hk21: buildHK21,
 };
 const FLASH_SCALE = {
   pistol: 0.4, ar: 0.55, shotgun: 0.75, smg: 0.42, sniper: 0.85, heavy_ar: 0.7, flintlock: 1.05, railgun: 0.6,
   burst_ar: 0.5, auto_shotgun: 0.7, double_barrel: 0.95, lmg: 0.65, revolver: 0.8, drum_gun: 0.55, dmr: 0.6, shock_cannon: 1.0,
   minigun: 0.6, rpg: 1.3,
+  raygun: 0.7, wunderwaffe: 0.95, thompson: 0.5, galil: 0.55, ppsh: 0.45, hk21: 0.7,
 };
-const FLASH_COLOR = { railgun: '#38bdf8', shock_cannon: '#7dd3fc' };   // everything else uses the warm default
+const FLASH_COLOR = { railgun: '#38bdf8', shock_cannon: '#7dd3fc', raygun: '#39ff14', wunderwaffe: '#00f5ff' };   // everything else uses the warm default
+const PAP_TRIM = '#ff3df7', PAP_GLOW = '#ffb347';                       // Pack-a-Punch trim: magenta with a warm gold glow
+let _papMats = null;                                                   // two static finishes shared by every PaP rig (created on first use)
+const papMats = () => _papMats || (_papMats = {
+  gun: std('#8a1f86', 0.9, 0.28, { emissive: '#4a0d48', emissiveIntensity: 0.35 }),
+  steel: std('#e0b04a', 0.95, 0.22, { emissive: '#5a3d08', emissiveIntensity: 0.3 }),
+});
 const ease = (x) => x * x * (3 - 2 * x);
 
 // ---------------------------------------------------------------- animation rig
@@ -600,7 +775,27 @@ export class WeaponRig {
     this.pumpT = -1; this.reloadT = -1; this.reloadDur = 1; this.drawT = 1; this.drawDur = 0.3; this.magDropped = false;
     this.flashColor = FLASH_COLOR[id] ?? '#ffb347';
   }
-  setRarityColor(hex) { for (const m of this.trim) { m.color.set(hex); m.emissive.set(hex); } }
+  // Rarity trim colour. A Pack-a-Punched gun keeps its magenta-gold trim whatever the rarity (the rarity colour is remembered for when PaP is off).
+  setRarityColor(hex) {
+    this.rarityHex = hex;
+    for (const m of this.trim) { if (this.pap) { m.color.set(PAP_TRIM); m.emissive.set(PAP_GLOW); } else { m.color.set(hex); m.emissive.set(hex); } }
+  }
+  // Phase 9D: Pack-a-Punch finish. STATIC material swap only: the shared gunmetal / steel materials (and this model's own `metals`) are replaced on this rig's
+  // meshes by two cached magenta / gold materials, and the trim goes magenta. No lights, no additive meshes, nothing is added to the scene.
+  setPap(on) {
+    on = !!on; if (on === !!this.pap) return;
+    this.pap = on;
+    const pm = papMats(), map = new Map([[MAT.gun, pm.gun], [MAT.steel, pm.steel], ...(this.metals || []).map((m) => [m, pm.steel])]);
+    if (!this._papBase) this._papBase = new Map();
+    this.group.traverse((o) => {
+      const m = o.material; if (!m || o.isSprite) return;
+      if (on) { const t = map.get(m); if (t) { this._papBase.set(o, m); o.material = t; } }
+      else { const b = this._papBase.get(o); if (b) o.material = b; }
+    });
+    if (!on) this._papBase.clear();
+    if (this.rarityHex) this.setRarityColor(this.rarityHex);
+    else for (const m of this.trim) { if (on) { m.color.set(PAP_TRIM); m.emissive.set(PAP_GLOW); } }
+  }
   fire() {
     this.kick = 1; this.slideK = 1; this.flashT = 0.05; if (this.spinner) this.spinV = 38;   // rotary barrels spool up on every shot
     this.flash.visible = true; this.flash.material.rotation = Math.random() * 6.28;
@@ -708,6 +903,8 @@ const PROJ = {
   rBody: new THREE.CylinderGeometry(0.055, 0.055, 0.5, 10), rNose: new THREE.CylinderGeometry(0, 0.055, 0.2, 10), rFin: new THREE.BoxGeometry(0.01, 0.12, 0.1),
   rMat: std('#4f5a2e', 0.25, 0.65), rRed: std('#b3261e', 0.1, 0.6),
   sphere: new THREE.SphereGeometry(1, 14, 10),
+  bCore: new THREE.SphereGeometry(0.11, 10, 8), bTail: new THREE.CylinderGeometry(0.0, 0.07, 0.45, 8),
+  bMat: std('#39ff14', 0.1, 0.4, { emissive: '#39ff14', emissiveIntensity: 1.2 }), bMatHot: std('#eaffd9', 0.1, 0.4, { emissive: '#eaffd9', emissiveIntensity: 1.0 }),
 };
 const BOOM_N = 6, _N0 = new THREE.Vector3();   // _N0: zero 'normal' for the rocket exhaust spark emitter (never mutated)
 
@@ -754,6 +951,12 @@ export class FX {
     const lever = new THREE.Mesh(PROJ.gLever, PROJ.gMetal); lever.position.set(0.03, 0.12, 0); lever.rotation.z = 0.2; g.add(lever);   // spoon
     return g;
   }
+  _boltMesh() {              // Ray Gun plasma bolt: glowing core + a tapered tail behind it (built along +Z like the rocket). Static emissive, opaque, no light.
+    const g = new THREE.Group();
+    const core = new THREE.Mesh(PROJ.bCore, PROJ.bMatHot); g.add(core);
+    const tail = new THREE.Mesh(PROJ.bTail, PROJ.bMat); tail.rotation.x = -Math.PI / 2; tail.position.z = -0.28; g.add(tail);   // tip toward the core, wide end trailing
+    return g;
+  }
   _rocketMesh() {            // built along +Z so lookAt() points the nose where it is flying
     const g = new THREE.Group();
     const body = new THREE.Mesh(PROJ.rBody, PROJ.rMat); body.rotation.x = Math.PI / 2; body.castShadow = true; g.add(body);
@@ -763,7 +966,7 @@ export class FX {
   }
   spawnProj(d) {
     this.removeProj(d.id);
-    const mesh = d.kind === 'rocket' ? this._rocketMesh() : this._grenadeMesh();
+    const mesh = d.kind === 'rocket' ? (d.w === 'raygun' ? this._boltMesh() : this._rocketMesh()) : this._grenadeMesh();
     mesh.position.set(d.x, d.y, d.z); this.scene.add(mesh);
     this.projs.set(d.id, { mesh, kind: d.kind, pos: new THREE.Vector3(d.x, d.y, d.z), vel: new THREE.Vector3(d.vx, d.vy, d.vz), g: d.g || 0, srv: null, tSrv: 0, spin: (Math.random() - 0.5) * 12 });
   }
@@ -803,6 +1006,20 @@ export class FX {
     t.from = from.clone(); t.to = to.clone(); t.dist = from.distanceTo(to); t.age = 0; t.speed = speed;
     t.len = Math.min(9, Math.max(1.5, t.dist * 0.25)); t.thick = thick; t.on = true;
     t.m.material.color.set(color); t.m.visible = t.dist > 0.2;
+  }
+
+  // Phase 9D: Wunderwaffe chain arcs. Each segment [x0,y0,z0,x1,y1,z1] becomes 3 short jagged pooled tracers (no new meshes / lights).
+  arcs(segs, color = '#00f5ff') {
+    for (const s of segs) {
+      const a = new THREE.Vector3(s[0], s[1], s[2]), b = new THREE.Vector3(s[3], s[4], s[5]), len = a.distanceTo(b);
+      let prev = a;
+      for (let i = 1; i <= 3; i++) {
+        const k = i / 3, nx = a.x + (b.x - a.x) * k, ny = a.y + (b.y - a.y) * k, nz = a.z + (b.z - a.z) * k, j = i < 3 ? 0.18 * Math.min(1, len / 4) : 0;
+        const nxt = new THREE.Vector3(nx + (Math.random() - 0.5) * j * 2, ny + (Math.random() - 0.5) * j * 2, nz + (Math.random() - 0.5) * j * 2);
+        this.tracer(prev, nxt, color, 900, 0.05); prev = nxt;
+      }
+      this.impact(b, [0, 0.4, 0], 'player');
+    }
   }
 
   impact(p, n, kind) {

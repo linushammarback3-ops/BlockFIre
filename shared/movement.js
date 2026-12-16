@@ -1,7 +1,7 @@
 // Source-engine-style movement: ground friction, air strafing, SKILL-BASED manual bhop, uncapped speed.
 // Pure functions, no dependencies, so the same code can run on the client (prediction)
 // and later on the server (authoritative validation).
-import { getMap } from './map.js';
+import { getMap, isDoorOpen } from './map.js';
 
 export const C = {
   TICK: 1 / 60,
@@ -83,6 +83,7 @@ export function surfaceHeight(x, z, maxY, mapId) {
   const M = getMap(mapId);
   let g = 0;
   for (const b of M.boxes) if (b.y1 <= maxY && b.y1 > g && overlapsXZ(b, x, z)) g = b.y1;
+  for (const b of M.doors) if (b.y1 <= maxY && b.y1 > g && overlapsXZ(b, x, z) && !isDoorOpen(b.id)) g = b.y1;
   for (const r of M.ramps) { const h = rampHeight(r, x, z); if (h >= 0 && h <= maxY && h > g) g = h; }
   return g;
 }
@@ -95,6 +96,7 @@ export function blocked(x, z, y, height, mapId, fromX, fromZ) {
   const M = getMap(mapId);
   const top = y + C.STEP;
   for (const b of M.boxes) if (b.y1 > top && b.y0 < y + height && overlapsXZ(b, x, z)) return true;
+  for (const b of M.doors) if (b.y1 > top && b.y0 < y + height && overlapsXZ(b, x, z) && !isDoorOpen(b.id)) return true;
   for (const r of M.ramps) {
     const rh = rampHeight(r, x, z);
     if (rh <= top) continue;

@@ -1,6 +1,6 @@
 // Shared hitscan math: ray vs map solids (boxes + ramp wedges + ground) and ray vs player hitboxes.
 // Pure functions on plain arrays [x,y,z]; used by the server (authoritative) and the client (tracer prediction).
-import { getMap, getActiveMapId, isMapId } from './map.js';
+import { getMap, getActiveMapId, isMapId, isDoorOpen } from './map.js';
 
 export const HIT = { H_STAND: 1.85, H_CROUCH: 1.5, HALF: 0.42, HEAD_HALF: 0.3, HEAD_H: 0.42 };
 export const playerHeight = (crouch) => (crouch ? HIT.H_CROUCH : HIT.H_STAND);
@@ -31,6 +31,14 @@ export function getSolids(mapId) {
   return s;
 }
 
+// Doors change at runtime, so they are NOT part of the cached static solids: only their plane sets are memoised per door object.
+const DOOR_PLANES = new WeakMap();
+function doorPlanes(door) {
+  let p = DOOR_PLANES.get(door);
+  if (!p) DOOR_PLANES.set(door, (p = boxPlanes(door)));
+  return p;
+}
+
 function clip(planes, o, d, maxT) {
   let t0 = 0, t1 = maxT, hit = null;
   for (const pl of planes) {
@@ -50,6 +58,11 @@ function clip(planes, o, d, maxT) {
 export function rayWorld(o, d, maxT, mapId) {
   let best = null;
   for (const s of getSolids(mapId)) { const h = clip(s, o, d, maxT); if (h && (!best || h.t < best.t)) best = h; }
+  for (const door of getMap(mapId).doors) {
+    if (isDoorOpen(door.id)) continue;
+    const h = clip(doorPlanes(door), o, d, maxT);
+    if (h && (!best || h.t < best.t)) best = h;
+  }
   if (d[1] < -1e-6 && o[1] > 0) {
     const t = -o[1] / d[1];
     if (t <= maxT && (!best || t < best.t)) best = { t, n: [0, 1, 0] };

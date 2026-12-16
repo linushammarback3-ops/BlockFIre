@@ -48,4 +48,46 @@ world.update(2);
 const w2 = buildWorld(new THREE.Scene(), 'symmetry');
 ok(w2.mapId === 'symmetry' && w2.colliders.length === expectColliders('symmetry'), 'buildWorld(scene, mapId) can start directly on another map');
 
+// Phase 9B: door meshes
+const lightsBefore = lights.size, s3 = new THREE.Scene(), w3 = buildWorld(s3, 'outpost'), closed = expectColliders('outpost') + MAPS.outpost.doors.length;
+ok(w3.doorMeshes.size === 4 && w3.colliders.length === closed, 'outpost: 4 door meshes, each a camera collider');
+const gate = w3.doorMeshes.get('A'), before = live.size;
+w3.setDoorOpen('A', true); w3.setDoorOpen('A', true);
+ok(!gate.mesh.visible && !gate.edges.visible && !w3.colliders.includes(gate.mesh) && w3.colliders.length === closed - 1, 'open: mesh + edges hidden, collider removed (idempotent)');
+w3.setDoorOpen('A', false); w3.setDoorOpen('A', false);
+ok(gate.mesh.visible && gate.edges.visible && w3.colliders.length === closed && live.size === before, 'closed again: restored once, nothing disposed');
+ok(w3.setDoorOpen('nope', true) === false && lights.size === lightsBefore + 2, 'unknown id is ignored; outpost adds no lights beyond the usual 2');
+const gateGeo = gate.mesh.geometry; w3.setMap('compound');
+ok(w3.doorMeshes.size === 0 && gateGeo.disposed, 'map switch clears the door map and disposes the gates');
+
+
+// Phase 9C: station meshes (wall plaques with a weapon silhouette, perk cabinets, Mystery Box chests)
+{
+  const lightsB = lights.size, s4 = new THREE.Scene();
+  const origMat = { name: 'rig material (shared, must never be disposed here)' }, models = [];
+  const weaponModel = (id) => { const g = new THREE.Group(), m = new THREE.Mesh({ dispose() {} }, origMat); g.add(m); models.push([id, m]); return g; };
+  const w4 = buildWorld(s4, 'outpost', { weaponModel }), st = w4.stations;
+  ok(st.pap && st.pap.name === 'pap:pap' && Math.abs(st.pap.position.z + 1.45) < 1e-6, 'outpost: the Pack-a-Punch machine is built at map.papMachine');
+  ok(st.wallBuys.size === 5 && st.perkMachines.size === 3 && st.boxes.size === 4, 'outpost: 5 wall plaques, 3 perk cabinets, 4 box spots');
+  ok(w4.colliders.length === expectColliders('outpost') + MAPS.outpost.doors.length, 'stations add no camera colliders');
+  ok(models.length === 5 && models.every(([, m]) => m.material !== origMat && m.material.color === '#15171b') && new Set(models.map(([, m]) => m.material)).size === 1, 'wall-buy rig models are re-skinned with ONE flat dark silhouette material (the shared rig materials are not touched)');
+  ok(lights.size === lightsB + 2, 'stations add no lights (only the 2 base scene lights of the new world)');
+  const emissive = []; arenaOf(s4)[0].traverse((o) => { if (o.material && o.material.emissive) emissive.push(o.material); });
+  ok(emissive.length === 3 && emissive.every((m) => !m.blending && !m.transparent), 'perk signs: 3 static emissive materials, no blending / transparency');
+  const vis = () => [...st.boxes.values()].map((o) => (o.chest.visible ? 'C' : '-') + (o.outline.visible ? 'o' : '-') + (o.lid.rotation.x < 0 ? '^' : '_')).join(' ');
+  ok(vis() === 'C-_ -o_ -o_ -o_', 'spot 0 shows the closed chest, the other spots only their base outline');
+  w4.updateBox({ spotId: 0, state: 'rolling' }); const rolling = vis();
+  w4.updateBox({ spotId: 2, state: 'ready' }); const moved = vis();
+  w4.updateBox({ spotId: 2, state: 'idle' });
+  ok(rolling === 'C-^ -o_ -o_ -o_' && moved === '-o_ -o_ C-^ -o_' && vis() === '-o_ -o_ C-_ -o_', 'updateBox: the chest moves to the active spot, the lid is open while rolling / ready and closed when idle');
+  const before = live.size; w4.setMap('compound'); w4.setMap('outpost'); w4.setMap('compound'); w4.setMap('outpost');
+  ok(live.size === before, `outpost <-> compound switches leave the live resource count unchanged (${live.size} vs ${before})`);
+  ok(vis() === '-o_ -o_ C-_ -o_', 'the last box state is re-applied to a rebuilt arena');
+  w4.setMap('compound');
+  ok(st.pap === null, 'switching away clears the Pack-a-Punch machine');
+  ok(st.wallBuys.size === 0 && st.perkMachines.size === 0 && st.boxes.size === 0 && origMat.disposed !== true, 'switching away clears the station maps; shared materials stay alive');
+  const w5 = buildWorld(new THREE.Scene(), 'outpost'); ok(w5.stations.wallBuys.size === 5, 'buildWorld without opts still builds the plaques (no silhouette)');
+  const w6 = buildWorld(new THREE.Scene(), 'compound'); ok(w6.stations.wallBuys.size + w6.stations.perkMachines.size + w6.stations.boxes.size === 0, 'maps without stations build none');
+}
+
 console.log(fails ? `\n${fails} WORLD TEST(S) FAILED` : '\nALL WORLD TESTS PASSED'); process.exit(fails ? 1 : 0);

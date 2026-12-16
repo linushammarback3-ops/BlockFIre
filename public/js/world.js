@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import { getMap, DEFAULT_MAP_ID } from '/shared/map.js';
+import { WEAPONS, PERKS, PAP } from '/shared/weapons.js';
 
 // ---------- procedural textures (canvas, no asset files) ----------
 function canvasTex(size, draw, repeat = true) {
@@ -58,7 +59,7 @@ function worldUV(geo, w, h, d, tile = 4) {
 // builds the ARENA (ground, boxes, ramps, jump pads) for one map into a single THREE.Group. setMap(id) removes that group, disposes
 // every geometry / material / texture inside it and builds the next one, so switching maps every round never leaks GPU memory.
 // `colliders` is one array that is cleared and refilled IN PLACE, so references held by main.js (camera raycasts) stay valid.
-export function buildWorld(scene, mapId = DEFAULT_MAP_ID) {
+export function buildWorld(scene, mapId = DEFAULT_MAP_ID, opts = {}) {
   const colliders = [];
   const horizon = '#bcd6ee';
   scene.fog = new THREE.Fog(horizon, 140, 420);
@@ -96,6 +97,11 @@ export function buildWorld(scene, mapId = DEFAULT_MAP_ID) {
 
   // ---- the arena for one map ----
   let arena = null, chev = null, padRings = [], curId = null;
+  const doorMeshes = new Map();   // Phase 9B: door id -> { mesh, edges } of the current arena
+  // Phase 9C: stations of the current arena. Everything is opaque Lambert (perk signs use a STATIC emissive colour): no lights, no additive meshes,
+  // no colliders (they stand flush against walls and never change the movement / camera layout). Disposed with the arena like everything else.
+  const stations = { wallBuys: new Map(), perkMachines: new Map(), boxes: new Map(), pap: null };   // id -> Group (boxes: { chest, lid, outline }); pap = the Pack-a-Punch Group or null
+  let lastBox = { spotId: 0, state: 'idle' };
 
   function disposeArena() {
     if (!arena) return;
@@ -106,7 +112,8 @@ export function buildWorld(scene, mapId = DEFAULT_MAP_ID) {
       const ms = Array.isArray(o.material) ? o.material : o.material ? [o.material] : [];
       for (const m of ms) { if (done.has(m)) continue; done.add(m); if (m.map && !done.has(m.map)) { done.add(m.map); m.map.dispose(); } m.dispose(); }
     });
-    arena = null; chev = null; padRings = []; colliders.length = 0;
+    arena = null; chev = null; padRings = []; doorMeshes.clear(); colliders.length = 0;
+    stations.wallBuys.clear(); stations.perkMachines.clear(); stations.boxes.clear(); stations.pap = null;
   }
 
   function buildArena(id) {
@@ -161,10 +168,33 @@ export function buildWorld(scene, mapId = DEFAULT_MAP_ID) {
       edges.position.copy(mesh.position); edges.rotation.copy(mesh.rotation); add(edges);
     }
 
+    // ---- doors (Phase 9B): steel-banded gates, opaque Lambert only (no lights / additive). Closed until setDoorOpen(). ----
+    if (M.doors.length) {
+      const gateTex = TEX.metal(), bandMat = new THREE.MeshLambertMaterial({ color: '#2b2f36' }), signMat = new THREE.MeshLambertMaterial({ color: '#ffb703' });
+      for (const d of M.doors) {
+        const h = d.y1 - d.y0;
+        const mesh = new THREE.Mesh(worldUV(new THREE.BoxGeometry(d.w, h, d.d), d.w, h, d.d, 2), new THREE.MeshLambertMaterial({ map: gateTex, color: d.color }));
+        mesh.position.set(d.x, (d.y0 + d.y1) / 2, d.z);
+        mesh.castShadow = mesh.receiveShadow = true;
+        // steel bands + a yellow "buy" plate, children of the gate so they hide with it (they stand slightly proud of both faces)
+        for (const y of [-h * 0.32, h * 0.32]) { const band = new THREE.Mesh(new THREE.BoxGeometry(d.w + 0.16, 0.28, d.d - 0.1), bandMat); band.position.set(0, y, 0); mesh.add(band); }
+        for (let k = -3; k <= 3; k += 2) { const bar = new THREE.Mesh(new THREE.BoxGeometry(d.w + 0.1, h - 0.1, 0.18), bandMat); bar.position.set(0, 0, k * d.d / 8); mesh.add(bar); }
+        const plate = new THREE.Mesh(new THREE.BoxGeometry(d.w + 0.24, 0.5, 1.4), signMat); plate.position.set(0, -0.2, 0); mesh.add(plate);
+        add(mesh); colliders.push(mesh);
+        const edges = new THREE.LineSegments(new THREE.EdgesGeometry(mesh.geometry), lineMat);
+        edges.position.copy(mesh.position); add(edges);
+        doorMeshes.set(d.id, { mesh, edges });
+      }
+    }
+
     // ---- jump pads: emissive scrolling chevrons + launch column ----
-    chev = TEX.chevron(); chev.repeat.set(1, 1.5);
-    const baseMat = new THREE.MeshStandardMaterial({ color: '#10242b', metalness: 0.6, roughness: 0.4 });
-    const topMat = new THREE.MeshBasicMaterial({ map: chev }), ringMat = new THREE.MeshBasicMaterial({ color: '#c8fffb' });
+    // (the pad texture + materials are only created for maps that have pads: the Outpost has none, and an unused texture would never be disposed)
+    let baseMat, topMat, ringMat;
+    if (M.pads.length) {
+      chev = TEX.chevron(); chev.repeat.set(1, 1.5);
+      baseMat = new THREE.MeshStandardMaterial({ color: '#10242b', metalness: 0.6, roughness: 0.4 });
+      topMat = new THREE.MeshBasicMaterial({ map: chev }); ringMat = new THREE.MeshBasicMaterial({ color: '#c8fffb' });
+    }
     for (const p of M.pads) {
       const base = new THREE.Mesh(new THREE.CylinderGeometry(p.r + 0.15, p.r + 0.2, 0.14, 28), baseMat);
       base.position.set(p.x, 0.07, p.z); add(base);
@@ -174,13 +204,142 @@ export function buildWorld(scene, mapId = DEFAULT_MAP_ID) {
       ring.rotation.x = Math.PI / 2; ring.position.set(p.x, 0.2, p.z); add(ring); padRings.push(ring);
     }
 
+    // ---- stations (Phase 9C) ----
+    buildStations(M, add);
+
     scene.add(arena);
     scene.updateMatrixWorld(true);
   }
 
+  // A text label on a flat canvas texture (name + price). Owned by the arena (its material's map is disposed with it).
+  function labelTex(w, h, draw) {
+    const cv = document.createElement('canvas'); cv.width = w; cv.height = h;
+    draw(cv.getContext('2d'), w, h);
+    const t = new THREE.CanvasTexture(cv); t.colorSpace = THREE.SRGBColorSpace; return t;
+  }
+  function buildStations(M, add) {
+    const wallBuys = M.wallBuys || [], perkMachines = M.perkMachines || [], boxSpots = M.boxSpots || [], papM = M.papMachine || null;
+    if (!wallBuys.length && !perkMachines.length && !boxSpots.length && !papM) return;
+    const lineMat = new THREE.LineBasicMaterial({ color: '#d8c9a3', transparent: true, opacity: 0.55 });
+    const place = (g, st, y = 0) => { g.position.set(st.x, st.y + y, st.z); g.rotation.y = st.yaw; add(g); return g; };
+    const sil = opts.weaponModel ? new THREE.MeshLambertMaterial({ color: '#15171b' }) : null;   // flat dark weapon silhouette (the one shared material)
+
+    // ---- wall buys: wooden board + painted weapon silhouette + name / price strip ----
+    const boardMat = new THREE.MeshLambertMaterial({ color: '#b79a64' }), frameMat = new THREE.MeshLambertMaterial({ color: '#3a2a1a' });
+    for (const wb of wallBuys) {
+      const g = new THREE.Group(); g.name = 'wallbuy:' + wb.id;
+      const board = new THREE.Mesh(new THREE.BoxGeometry(2.5, 1.5, 0.1), boardMat); board.castShadow = board.receiveShadow = true; g.add(board);
+      for (const [w, h, x, y] of [[2.62, 0.08, 0, 0.79], [2.62, 0.08, 0, -0.79], [0.08, 1.5, 1.27, 0], [0.08, 1.5, -1.27, 0]]) { const f = new THREE.Mesh(new THREE.BoxGeometry(w, h, 0.14), frameMat); f.position.set(x, y, 0.01); g.add(f); }
+      const gun = opts.weaponModel && opts.weaponModel(wb.weaponId);                 // static procedural rig model (barrel -Z, origin at the grip)
+      if (gun) {
+        gun.traverse((o) => { if (o.material) o.material = sil; o.castShadow = false; });
+        gun.rotation.y = Math.PI / 2; gun.position.set(0.5, 0.2, 0.08); gun.scale.setScalar(1.15); g.add(gun);   // barrel along the board's -x, centred
+      }
+      const name = (WEAPONS[wb.weaponId] && WEAPONS[wb.weaponId].name) || wb.weaponId;
+      const tex = labelTex(512, 96, (c, w, h) => {
+        c.fillStyle = '#20150c'; c.fillRect(0, 0, w, h);
+        c.fillStyle = '#ffd36b'; c.font = 'bold 40px sans-serif'; c.textAlign = 'left'; c.textBaseline = 'middle'; c.fillText(String(name).toUpperCase(), 18, h * 0.5);
+        c.textAlign = 'right'; c.fillStyle = '#ffffff'; c.fillText('$' + wb.cost, w - 18, h * 0.32);
+        c.fillStyle = '#b9c2cc'; c.font = '26px sans-serif'; c.fillText('ammo $' + wb.ammoCost, w - 18, h * 0.74);
+      });
+      const strip = new THREE.Mesh(new THREE.BoxGeometry(2.3, 0.43, 0.03), new THREE.MeshLambertMaterial({ map: tex })); strip.position.set(0, -0.48, 0.07); g.add(strip);
+      place(g, wb, 1.9);
+      stations.wallBuys.set(wb.id, g);
+    }
+
+    // ---- perk machines: colour-coded vending cabinet, static emissive sign on top ----
+    const darkMat = new THREE.MeshLambertMaterial({ color: '#23262c' }), steelMat = new THREE.MeshLambertMaterial({ color: '#8b929c' });
+    for (const pm of perkMachines) {
+      const perk = PERKS[pm.perkId]; if (!perk) continue;
+      const g = new THREE.Group(); g.name = 'perk:' + pm.id;
+      const body = new THREE.Mesh(new THREE.BoxGeometry(1.5, 2.3, 0.9), new THREE.MeshLambertMaterial({ color: perk.color })); body.position.y = 1.15; body.castShadow = body.receiveShadow = true; g.add(body);
+      const front = new THREE.Mesh(new THREE.BoxGeometry(1.2, 1.5, 0.06), darkMat); front.position.set(0, 1.25, 0.46); g.add(front);        // glass-front panel
+      for (const y of [0.85, 1.35, 1.85]) { const shelf = new THREE.Mesh(new THREE.BoxGeometry(1.1, 0.05, 0.08), steelMat); shelf.position.set(0, y, 0.5); g.add(shelf); }
+      for (const x of [-0.36, 0, 0.36]) { const bottle = new THREE.Mesh(new THREE.CylinderGeometry(0.09, 0.09, 0.34, 8), new THREE.MeshLambertMaterial({ color: perk.color })); bottle.position.set(x, 1.05, 0.5); g.add(bottle); }
+      const slot = new THREE.Mesh(new THREE.BoxGeometry(0.5, 0.2, 0.06), steelMat); slot.position.set(0, 0.45, 0.47); g.add(slot);
+      const signTex = labelTex(512, 128, (c, w, h) => {
+        c.fillStyle = '#101214'; c.fillRect(0, 0, w, h);
+        c.fillStyle = perk.color; c.font = 'bold 56px sans-serif'; c.textAlign = 'center'; c.textBaseline = 'middle'; c.fillText(perk.name.toUpperCase(), w / 2, h * 0.38);
+        c.fillStyle = '#ffffff'; c.font = '36px sans-serif'; c.fillText('$' + perk.cost, w / 2, h * 0.8);
+      });
+      const sign = new THREE.Mesh(new THREE.BoxGeometry(1.6, 0.5, 0.2), new THREE.MeshLambertMaterial({ color: '#ffffff', emissive: perk.color, emissiveIntensity: 0.55, map: signTex }));
+      sign.position.set(0, 2.55, 0.05); g.add(sign);                                   // static emissive tint (no light, no additive blending)
+      place(g, pm);
+      stations.perkMachines.set(pm.id, g);
+    }
+
+    // ---- Phase 9D: Pack-a-Punch machine. Gunmetal cabinet with magenta + gold trim, a glass-front bay with a box gun silhouette, a feed slot / anvil and an unlit
+    //      magenta sign (MeshBasicMaterial). Same rules as everything here: opaque materials only (no light, no emissive, no additive mesh), no collider, owned + disposed by the arena. ----
+    if (papM) {
+      const g = new THREE.Group(); g.name = 'pap:' + papM.id;
+      const hull = new THREE.MeshLambertMaterial({ color: '#2b2f3a' }), mag = new THREE.MeshLambertMaterial({ color: '#b02aa8' }), gld = new THREE.MeshLambertMaterial({ color: '#d8b04a' });
+      const body = new THREE.Mesh(new THREE.BoxGeometry(1.5, 2.3, 0.9), hull); body.position.y = 1.15; body.castShadow = body.receiveShadow = true; g.add(body);
+      for (const x of [-0.72, 0.72]) { const rail = new THREE.Mesh(new THREE.BoxGeometry(0.1, 2.3, 0.94), mag); rail.position.set(x, 1.15, 0); g.add(rail); }   // magenta side rails
+      for (const y of [0.1, 2.28]) { const band = new THREE.Mesh(new THREE.BoxGeometry(1.56, 0.1, 0.96), gld); band.position.set(0, y, 0); g.add(band); }       // gold top / bottom bands
+      const bay = new THREE.Mesh(new THREE.BoxGeometry(1.1, 1.0, 0.06), darkMat); bay.position.set(0, 1.35, 0.46); g.add(bay);                                 // glass-front bay
+      const barrel = new THREE.Mesh(new THREE.BoxGeometry(0.62, 0.1, 0.08), mag); barrel.position.set(0.05, 1.42, 0.5); g.add(barrel);                         // simple gun-shaped silhouette in the bay (plain boxes: no rig model, so the wall-buy silhouette stays the only one)
+      const grip = new THREE.Mesh(new THREE.BoxGeometry(0.12, 0.3, 0.08), mag); grip.position.set(-0.17, 1.25, 0.5); g.add(grip);
+      const slot = new THREE.Mesh(new THREE.BoxGeometry(0.8, 0.22, 0.12), mag); slot.position.set(0, 0.62, 0.48); g.add(slot);                                    // feed slot
+      const anvil = new THREE.Mesh(new THREE.BoxGeometry(0.5, 0.12, 0.3), gld); anvil.position.set(0, 0.8, 0.52); g.add(anvil);
+      const signTex = labelTex(512, 128, (c, w, h) => {
+        c.fillStyle = '#12091a'; c.fillRect(0, 0, w, h);
+        c.fillStyle = '#ff3df7'; c.font = 'bold 54px sans-serif'; c.textAlign = 'center'; c.textBaseline = 'middle'; c.fillText('PACK-A-PUNCH', w / 2, h * 0.38);
+        c.fillStyle = '#ffd36b'; c.font = '34px sans-serif'; c.fillText('$' + PAP.cost + '  \u00b7  ammo $' + PAP.ammoCost, w / 2, h * 0.8);
+      });
+      const sign = new THREE.Mesh(new THREE.BoxGeometry(1.6, 0.5, 0.2), new THREE.MeshBasicMaterial({ map: signTex }));   // unlit canvas sign: reads as glowing without any light, emissive or additive blending
+      sign.position.set(0, 2.55, 0.05); g.add(sign);
+      place(g, papM);
+      stations.pap = g;
+    }
+
+    // ---- Mystery Box: wooden chest at the active spot, a base outline at every other spot ----
+    const wood = new THREE.MeshLambertMaterial({ color: '#7a4a26' }), band = new THREE.MeshLambertMaterial({ color: '#2b2f36' }), gold = new THREE.MeshLambertMaterial({ color: '#d8b04a' });
+    for (const sp of boxSpots) {
+      const chest = new THREE.Group(); chest.name = 'box:' + sp.id;
+      const base = new THREE.Mesh(new THREE.BoxGeometry(1.5, 0.7, 0.9), wood); base.position.y = 0.35; base.castShadow = base.receiveShadow = true; chest.add(base);
+      for (const x of [-0.5, 0.5]) { const b = new THREE.Mesh(new THREE.BoxGeometry(0.12, 0.72, 0.94), band); b.position.set(x, 0.35, 0); chest.add(b); }
+      const lock = new THREE.Mesh(new THREE.BoxGeometry(0.2, 0.22, 0.06), gold); lock.position.set(0, 0.62, 0.47); chest.add(lock);
+      const lid = new THREE.Group(); lid.position.set(0, 0.7, -0.45);                  // hinge on the back edge
+      const top = new THREE.Mesh(new THREE.BoxGeometry(1.5, 0.22, 0.9), wood); top.position.set(0, 0.11, 0.45); top.castShadow = true; lid.add(top);
+      for (const x of [-0.5, 0.5]) { const b = new THREE.Mesh(new THREE.BoxGeometry(0.12, 0.26, 0.94), band); b.position.set(x, 0.11, 0.45); lid.add(b); }
+      chest.add(lid);
+      place(chest, sp);
+      const ob = new THREE.BoxGeometry(1.5, 0.08, 0.9), outline = new THREE.LineSegments(new THREE.EdgesGeometry(ob), lineMat); ob.dispose();   // only the edges are kept
+      outline.position.y = 0.05; const og = new THREE.Group(); og.add(outline); place(og, sp);
+      stations.boxes.set(sp.id, { chest, lid, outline: og });
+    }
+    applyBox(lastBox);
+  }
+  // Show the chest at the active spot (outline everywhere else) and open the lid while it is rolling / ready.
+  function applyBox(b) {
+    if (!b) return;
+    lastBox = { spotId: b.spotId | 0, state: b.state || 'idle' };
+    const open = lastBox.state === 'rolling' || lastBox.state === 'ready';
+    for (const [id, o] of stations.boxes) {
+      const active = id === lastBox.spotId;
+      o.chest.visible = active; o.outline.visible = !active;
+      o.lid.rotation.x = active && open ? -1.25 : 0;
+    }
+  }
+
   buildArena(mapId);
+  // Show / hide one door and add / remove it from the camera colliders. Nothing is disposed (the arena owns it until setMap).
+  function setDoorOpen(id, open) {
+    const d = doorMeshes.get(id);
+    if (!d) return false;
+    d.mesh.visible = d.edges.visible = !open;
+    const i = colliders.indexOf(d.mesh);
+    if (open && i >= 0) colliders.splice(i, 1);
+    else if (!open && i < 0) colliders.push(d.mesh);
+    return true;
+  }
+
   return {
     colliders,
+    doorMeshes,
+    setDoorOpen,
+    stations,
+    updateBox: applyBox,
     get mapId() { return curId; },
     // Switch to another map (no-op when it is already built). Everything of the old arena is disposed first.
     setMap(id) {

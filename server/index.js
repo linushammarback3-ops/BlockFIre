@@ -3,13 +3,13 @@ import { createServer } from 'http';
 import { Server } from 'socket.io';
 import path from 'path';
 import { fileURLToPath } from 'url';
-import { MAP_ORDER, MAP_LIST, DEFAULT_MAP_ID, getMap, setActiveMap, isMapId } from '../shared/map.js';
+import { MAP_ORDER, MAP_LIST, DEFAULT_MAP_ID, ZOMBIES_MAP_ID, getMap, setActiveMap, isMapId, setOpenDoors, doorDistance } from '../shared/map.js';
 import { surfaceHeight } from '../shared/movement.js';
-import { traceShot, resolveOrigin } from '../shared/combat.js';
+import { traceShot, resolveOrigin, rayWorld } from '../shared/combat.js';
 import {
   getStats, reloadTime, spreadDeg, spreadDir, damageAtRange, startingLoadout, newWeaponInstance, WEAPONS,
   RARITY_ORDER, LOOT, CONSUMABLES, rollRarity, rollWeaponId, rollConsumable, MATCH, STREAK_LABELS,
-  MODES, MODE_ORDER, MODE_LIST, DEFAULT_MODE, isModeId, modeKillLimit, TEAMS, TEAM_IDS, GUNGAME_LADDER,
+  MODES, MODE_ORDER, MODE_LIST, DEFAULT_MODE, isModeId, modeKillLimit, TEAMS, TEAM_IDS, GUNGAME_LADDER, ZOMBIES, PERKS, MYSTERY_BOX, STATION_REACH, WEAPON_IDS, PAP, PAP_REACH,
 } from '../shared/weapons.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -54,7 +54,10 @@ const eyeHeight = (c) => (c ? 1.05 : 1.55);
 const tdm = () => match.mode === 'tdm';
 // Gun Game: free-for-all where every kill swaps your gun for the next rung of GUNGAME_LADDER; no looting, crates or drops.
 const gg = () => match.mode === 'gungame';
-const sameTeam = (a, b) => tdm() && !!a.team && a.team === b.team;
+// Phase 9A: Zombies is co-op PvE. Every player is on the same side: no player-vs-player damage, hit markers or knockback (sameTeam is the one switch
+// that handleFire's target list + victim loop already honour), no crates, no floor loot, no drops.
+const zm = () => match.mode === 'zombies';
+const sameTeam = (a, b) => zm() || (tdm() && !!a.team && a.team === b.team);
 // Spawn candidates for a player: in TDM on a symmetric map (team-tagged spawns) their own base; otherwise (FFA, or `compound`) every spawn.
 function spawnPool(p) {
   const all = curMap().spawns;
@@ -80,16 +83,18 @@ function safeSpawn(self, opts = {}) {
 // Phase 8: `mode` ('ffa' | 'tdm') is chosen per round like the map (voted on the podium; no votes / ties keep the current mode). BF_MODE picks the
 // first round's mode (default ffa). `teamScore` = team kills this round (persists when players leave); reset by startRound().
 const START_MODE = isModeId(process.env.BF_MODE) ? process.env.BF_MODE : DEFAULT_MODE;
-const match = { n: 1, phase: 'live', endsAt: now() + MATCH.roundMs, intermissionEnds: 0, result: null, mapId: DEFAULT_MAP_ID, mode: START_MODE, teamScore: { red: 0, blue: 0 } };
+const match = { n: 1, phase: 'live', endsAt: now() + MATCH.roundMs, intermissionEnds: 0, result: null, mapId: START_MODE === 'zombies' ? ZOMBIES_MAP_ID : DEFAULT_MAP_ID, mode: START_MODE, teamScore: { red: 0, blue: 0 }, wave: 1, openDoors: new Set() };
 const isLive = () => match.phase === 'live';
 // Phase 7: multi-map. `match.mapId` is the arena of the CURRENT round. startRound() switches to the next map: the one most voted for
 // during the intermission (voteMap), otherwise simple rotation through MAP_ORDER. The server always passes the id explicitly to the
 // shared physics functions; setActiveMap() only keeps shared defaults (and tests) in sync.
 setActiveMap(match.mapId);
+setOpenDoors(match.openDoors);                       // Phase 9B: every door starts closed
 const curMap = () => getMap(match.mapId);
 const mapName = (id) => getMap(id).name;
 const mapVotes = () => { const t = Object.fromEntries(MAP_ORDER.map((id) => [id, 0])); for (const p of players.values()) if (p.mapVote && p.mapVote in t) t[p.mapVote]++; return t; };
 function nextMapId() {
+  if (nextModeId() === 'zombies') return ZOMBIES_MAP_ID;                  // Phase 9B: Zombies always plays on its own arena; map votes are ignored
   const t = mapVotes(), max = Math.max(...Object.values(t));
   const cur = MAP_ORDER.indexOf(match.mapId);
   const order = MAP_ORDER.map((_, i) => MAP_ORDER[(cur + 1 + i) % MAP_ORDER.length]);      // rotation order starting after the current map
@@ -108,8 +113,8 @@ const voteInfo = () => { const next = nextMapId(), nm = nextModeId(); return { v
 // round, a round ends in a draw, or the champion leaves. Purely cosmetic: it never touches combat, loot or movement.
 let currentChampionId = null;
 const roundInfo = () => ({
-  n: match.n, phase: match.phase, endsAt: match.endsAt, intermissionEnds: match.intermissionEnds,
-  timeLimit: MATCH.roundMs, killLimit: modeKillLimit(match.mode), result: match.phase === 'ended' ? match.result : null,
+  n: match.n, phase: match.phase, endsAt: zm() ? 0 : match.endsAt, intermissionEnds: match.intermissionEnds,       // Phase 9A: Zombies has no round clock (endsAt / timeLimit 0)
+  timeLimit: zm() ? 0 : MATCH.roundMs, killLimit: modeKillLimit(match.mode), ...(zm() ? { wave: match.wave } : {}), result: match.phase === 'ended' ? match.result : null,
   mode: match.mode, modeName: MODES[match.mode].name, modes: MODE_LIST, teamScores: { ...match.teamScore },
   champion: currentChampionId,
   mapId: match.mapId, mapName: mapName(match.mapId), maps: MAP_LIST,
@@ -119,10 +124,10 @@ const ranked = () => [...players.values()].sort((a, b) => b.kills - a.kills || a
 
 const weaponInfo = (p) => p.weapons.map((w) => (w ? { ...w } : null));
 const curW = (p) => p.weapons[p.slot] || null;
-const publicInfo = (p) => ({ id: p.id, name: p.name, color: p.color, w: curW(p)?.id ?? null, r: curW(p)?.rarity ?? 'common', dead: p.dead, champ: p.id === currentChampionId, team: p.team, ...p.state });
+const publicInfo = (p) => ({ id: p.id, name: p.name, color: p.color, w: curW(p)?.id ?? null, r: curW(p)?.rarity ?? 'common', ...(curW(p)?.pap ? { pap: true } : {}), dead: p.dead, champ: p.id === currentChampionId, team: p.team, ...(zm() ? { points: p.points | 0 } : {}), ...p.state });
 
 function scoreboard() {
-  return [...players.values()].map((p) => ({ id: p.id, name: p.name, kills: p.kills, deaths: p.deaths, ping: p.ping, champ: p.id === currentChampionId, team: p.team }));
+  return [...players.values()].map((p) => ({ id: p.id, name: p.name, kills: p.kills, deaths: p.deaths, ping: p.ping, champ: p.id === currentChampionId, team: p.team, ...(zm() ? { points: p.points | 0 } : {}) }));
 }
 
 // ---- Phase 8: team assignment / balance ----
@@ -156,9 +161,17 @@ function setupTeams() {
   rebalanceTeams();
 }
 
+// Phase 9A: perks decide the inventory size (Mule Kick = 3 slots, otherwise 2). Perks are lost on every life reset / round start.
+// Phase 9C: perk ids are the PERKS keys (jugg / speed / mule); 'mulekick' is the 9A spelling and still counts as Mule Kick.
+function applyPerks(p) {
+  p.maxSlots = (p.perks.has('mule') || p.perks.has('mulekick')) ? PERKS.mule.slots : ZOMBIES.baseSlots;
+  p.maxHp = p.perks.has('jugg') ? PERKS.jugg.maxHp : MAX_HP;
+}
 function resetLife(p) {
-  p.hp = MAX_HP; p.shield = MAX_SHIELD; p.dead = false;
-  p.weapons = gg() ? [newWeaponInstance(GUNGAME_LADDER[Math.min(p.ggTier || 0, GUNGAME_LADDER.length - 1)], 'common'), null, null] : startingLoadout();
+  p.perks = new Set(); p.maxHp = MAX_HP; applyPerks(p);
+  p.hp = p.maxHp; p.shield = zm() ? 0 : MAX_SHIELD; p.dead = false; p.lastHurtAt = 0;                 // Zombies: no shields, HP regenerates passively
+  p.weapons = zm() ? Array.from({ length: p.maxSlots }, (_, i) => (i === 0 ? newWeaponInstance('pistol') : null))
+    : gg() ? [newWeaponInstance(GUNGAME_LADDER[Math.min(p.ggTier || 0, GUNGAME_LADDER.length - 1)], 'common'), null, null] : startingLoadout();
   p.slot = 0; p.heal = null; p.dmgLog = [];
   p.reloadEnd = 0; p.nextFire = 0; p.burst = 0; p.lastShot = 0; p.nextHeal = 0; p.burstLeft = 0; p.volleyEnd = 0;
   p.grenades = 0; p.nextThrow = 0;                                       // frag grenades are lost on death / round reset (and never exist in Gun Game)
@@ -175,9 +188,166 @@ function placePlayer(p, s) {
   p.state = { ...p.state, x: s.x, y: s.y, z: s.z, vx: 0, vy: 0, vz: 0 };
 }
 function sendRespawn(p) {
-  io.to(p.id).emit('respawn', { x: p.state.x, y: p.state.y, z: p.state.z, epoch: p.epoch, hp: p.hp, shield: p.shield, weapons: weaponInfo(p), slot: p.slot, heal: p.heal, grenades: gg() ? 0 : (p.grenades | 0) });
+  io.to(p.id).emit('respawn', { x: p.state.x, y: p.state.y, z: p.state.z, epoch: p.epoch, hp: p.hp, shield: p.shield, weapons: weaponInfo(p), slot: p.slot, heal: p.heal, grenades: gg() ? 0 : (p.grenades | 0), ...(zm() ? { points: p.points | 0, maxHp: p.maxHp, maxSlots: p.maxSlots } : {}) });
 }
 function respawnPlayer(p, s) { placePlayer(p, s); sendRespawn(p); }
+
+// Phase 9A: points economy. `points` { id, points } is broadcast to everybody (co-op: the HUD / scoreboard may show every player's points).
+const sendPoints = (p) => io.emit('points', { id: p.id, points: p.points | 0 });
+function addPoints(p, n) {                                            // n may be negative (spending, Phase 9B); never below 0; only exists in Zombies
+  if (!zm() || !n) return;
+  p.points = Math.max(0, (p.points | 0) + Math.round(n));
+  sendPoints(p);
+}
+
+// Phase 9B: purchasable doors (Zombies). The first buyer opens the door for everybody until the next round start.
+const DOOR_REACH = 3.5;
+function buyDoor(p, d) {
+  if (!zm() || p.dead || !isLive() || !d) return;
+  const door = curMap().doors.find((q) => q.id === d.id);
+  if (!door || match.openDoors.has(door.id)) return;
+  if (doorDistance(door, p.state.x, p.state.z) >= DOOR_REACH || p.state.y >= door.y1) return;
+  if (p.points < door.cost) { io.to(p.id).emit('toast', 'Not enough points'); return; }
+  addPoints(p, -door.cost);                                              // also broadcasts `points`
+  match.openDoors.add(door.id);
+  setOpenDoors(match.openDoors);
+  io.emit('doorOpened', { id: door.id, by: p.id });
+  io.emit('scores', scoreboard());
+}
+
+// ---------------- Phase 9C: wall buys, perk machines, Mystery Box (Zombies) ----------------
+const sendPerks = (p) => io.to(p.id).emit('perks', { perks: [...p.perks], maxHp: p.maxHp, maxSlots: p.maxSlots });
+const stationNear = (p, st) => dist2(p, st) < STATION_REACH && Math.abs(p.state.y - (st.y || 0)) < 3;
+const canUseStation = (p) => zm() && !p.dead && isLive();
+// Put a Common weapon into the first empty slot, else over the weapon in hand. Switches to it (like a pickup) and tells everybody.
+function giveWeapon(p, weaponId) {
+  let i = p.weapons.findIndex((w) => !w);
+  if (i < 0) i = p.slot;
+  cancelBurst(p);
+  p.weapons[i] = newWeaponInstance(weaponId, 'common');
+  p.slot = i; p.reloadEnd = 0; p.burst = 0; p.revFrom = now();
+  p.nextFire = Math.max(p.nextFire, now() + getStats(weaponId, 'common').draw * 1000);
+  sendInventory(p);
+}
+// Wall buy: the weapon costs `cost`; owning it already turns the plaque into an ammo refill for `ammoCost` (mag + reserve back to full).
+function buyWall(p, d) {
+  if (!canUseStation(p) || !d) return;
+  const wb = (curMap().wallBuys || []).find((q) => q.id === d.id);
+  if (!wb || !stationNear(p, wb)) return;
+  const slot = p.weapons.findIndex((w) => w && w.id === wb.weaponId);
+  if (slot >= 0) {
+    const w = p.weapons[slot], fs = getStats(w.id, w.rarity, w.pap === true), full = fs.mag;
+    if (w.mag >= full && w.reserve >= fs.reserve) { io.to(p.id).emit('toast', 'Ammo already full'); return; }
+    if (p.points < wb.ammoCost) { io.to(p.id).emit('toast', 'Not enough points'); return; }
+    addPoints(p, -wb.ammoCost);
+    w.mag = full; w.reserve = fs.reserve;
+    if (p.reloadEnd && p.reloadSlot === slot) p.reloadEnd = 0;            // an unfinished reload of that gun is moot
+    io.to(p.id).emit('inv', { weapons: weaponInfo(p), slot: p.slot, keepState: true });
+    io.to(p.id).emit('toast', `${fs.name} ammo refilled (-$${wb.ammoCost})`);
+  } else {
+    if (p.points < wb.cost) { io.to(p.id).emit('toast', 'Not enough points'); return; }
+    addPoints(p, -wb.cost);
+    giveWeapon(p, wb.weaponId);
+    io.to(p.id).emit('toast', `Bought ${getStats(wb.weaponId).name} (-$${wb.cost})`);
+  }
+  io.emit('scores', scoreboard());
+}
+// Perk machine: one of each per life. Everything is lost again on death (eliminate) and at every round start (resetLife).
+function buyPerk(p, d) {
+  if (!canUseStation(p) || !d) return;
+  const pm = (curMap().perkMachines || []).find((q) => q.id === d.id), perk = pm && PERKS[pm.perkId];
+  if (!perk || !stationNear(p, pm)) return;
+  if (p.perks.has(perk.id)) { io.to(p.id).emit('toast', `${perk.name} already owned`); return; }
+  if (p.points < perk.cost) { io.to(p.id).emit('toast', 'Not enough points'); return; }
+  addPoints(p, -perk.cost);
+  p.perks.add(perk.id);
+  applyPerks(p);                                                          // maxSlots / maxHp from the perk set
+  if (perk.id === 'jugg') p.hp = p.maxHp;                                 // Juggernog also fills the bigger health bar
+  if (perk.id === 'mule') while (p.weapons.length < p.maxSlots) p.weapons.push(null);
+  sendPerks(p);
+  sendInventory(p);
+  io.to(p.id).emit('vitals', { hp: Math.floor(p.hp), shield: p.shield });
+  io.to(p.id).emit('toast', `${perk.name} (-$${perk.cost})`);
+  io.emit('scores', scoreboard());
+}
+// Perks (and the Mule Kick slot) are lost when a player goes down.
+function clearPerks(p) {
+  p.perks = new Set(); applyPerks(p);
+  if (p.hp > p.maxHp) p.hp = p.maxHp;
+  if (p.weapons.length > p.maxSlots) { p.weapons.length = p.maxSlots; if (p.slot >= p.maxSlots) p.slot = 0; }
+  if (p.reloadEnd && p.reloadSlot >= p.maxSlots) p.reloadEnd = 0;
+  sendPerks(p); sendInventory(p);
+}
+
+// ---------------- Phase 9D: Pack-a-Punch ----------------
+// One machine (map.papMachine). Upgrades the HELD weapon for PAP.cost (x2 dmg, x1.5 mag / reserve, +15 % fire rate, magenta tracer, papName) and refills it;
+// holding an already upgraded weapon turns the same machine into a PAP.ammoCost refill. Upgrades are per weapon instance (`W.pap = true`) and die with it
+// (perks / weapons reset every life, so they never survive a down or a round start).
+function buyPap(p) {
+  if (!canUseStation(p)) return;
+  const pm = curMap().papMachine;
+  if (!pm || dist2(p, pm) >= PAP_REACH || Math.abs(p.state.y - (pm.y || 0)) >= 3) return;
+  const W = curW(p);
+  if (!W) return;
+  const upgraded = W.pap === true, cost = upgraded ? PAP.ammoCost : PAP.cost;
+  if (p.points < cost) { io.to(p.id).emit('toast', 'Not enough points'); return; }
+  addPoints(p, -cost);                                                    // also broadcasts `points`
+  const st = getStats(W.id, W.rarity, true);
+  W.pap = true; W.mag = st.mag; W.reserve = st.reserve;
+  if (p.reloadEnd && p.reloadSlot === p.slot) p.reloadEnd = 0;            // an unfinished reload of that gun is moot (mag is full)
+  p.burst = 0;
+  io.to(p.id).emit('inv', { weapons: weaponInfo(p), slot: p.slot, keepState: true });
+  io.emit('weapon', { id: p.id, w: W.id, r: W.rarity, pap: true });
+  io.to(p.id).emit('toast', upgraded ? `${st.name} ammo refilled (-$${cost})` : `${st.baseName} -> ${st.name}! (-$${cost})`);
+  io.emit('scores', scoreboard());
+}
+
+// Mystery Box. One chest, active at boxSpots[box.spotId]. idle -> rolling (rollMs, paid) -> ready (claimWindowMs, only the buyer) -> idle.
+// The weapon is only revealed once it is `ready` (a rolling box broadcasts weaponId: null). After `maxRolls` claimed rolls it hops to another spot.
+const newBoxState = () => ({ spotId: 0, state: 'idle', ownerId: null, weaponId: null, readyAt: 0, expiresAt: 0, rolls: 0, maxRolls: 6 });
+const box = newBoxState();                                                // mutated in place (the test hook holds this reference)
+const boxSpot = () => (curMap().boxSpots || [])[box.spotId] || null;
+const boxInfo = () => ({ spotId: box.spotId, state: box.state, ownerId: box.ownerId, weaponId: box.state === 'ready' ? box.weaponId : null, readyAt: box.readyAt, expiresAt: box.expiresAt, rolls: box.rolls });
+const sendBox = () => io.emit('boxState', boxInfo());
+function resetBox() { Object.assign(box, newBoxState()); }
+function useBox(p) {
+  if (!canUseStation(p) || box.state !== 'idle') return;
+  const spot = boxSpot();
+  if (!spot || !stationNear(p, spot)) return;
+  if (p.points < MYSTERY_BOX.cost) { io.to(p.id).emit('toast', 'Not enough points'); return; }
+  addPoints(p, -MYSTERY_BOX.cost);
+  const pool = WEAPON_IDS.filter((id) => id !== 'pistol');
+  box.state = 'rolling'; box.ownerId = p.id; box.readyAt = now() + MYSTERY_BOX.rollMs; box.expiresAt = 0;
+  box.weaponId = pool[Math.floor(Math.random() * pool.length)];
+  sendBox();
+  io.emit('scores', scoreboard());
+}
+function claimBox(p) {
+  if (!canUseStation(p) || box.state !== 'ready' || box.ownerId !== p.id) return;
+  const spot = boxSpot();
+  if (!spot || !stationNear(p, spot)) return;
+  const wid = box.weaponId;
+  giveWeapon(p, wid);
+  io.to(p.id).emit('toast', `Took ${getStats(wid).name}`);
+  box.rolls++;
+  if (box.rolls >= box.maxRolls) {                                        // the chest hops to a different spot
+    const others = (curMap().boxSpots || []).map((_, i) => i).filter((i) => i !== box.spotId);
+    if (others.length) box.spotId = others[Math.floor(Math.random() * others.length)];
+    box.rolls = 0;
+    io.emit('toast', 'Mystery Box moved!');
+  }
+  box.state = 'idle'; box.ownerId = null; box.weaponId = null; box.readyAt = box.expiresAt = 0;
+  sendBox();
+}
+function boxTick(t) {
+  if (box.state === 'idle') return;
+  const ownerGone = !players.has(box.ownerId);
+  if (box.state === 'rolling' && ownerGone) { box.state = 'idle'; box.ownerId = null; box.weaponId = null; box.readyAt = 0; sendBox(); return; }
+  if (box.state === 'rolling' && t >= box.readyAt) { box.state = 'ready'; box.expiresAt = t + MYSTERY_BOX.claimWindowMs; sendBox(); return; }
+  if (box.state === 'ready' && (t >= box.expiresAt || ownerGone || players.get(box.ownerId).dead)) {   // unclaimed: the box closes, no refund
+    box.state = 'idle'; box.ownerId = null; box.weaponId = null; box.readyAt = box.expiresAt = 0; sendBox();
+  }
+}
 
 function teleport(p, s, socket) {
   p.epoch++;
@@ -194,7 +364,7 @@ const CRATE_TTL_MS = 35000;
 const DROP_TTL_MS = 25000;
 const makeCrates = (mapId) => getMap(mapId).lootCrates.map((c) => ({ ...c, open: false, respawnAt: 0 }));
 let crates = makeCrates(match.mapId);                // rebuilt from the new map's lootCrates whenever the map changes (startRound)
-const crateList = () => crates.map((c) => ({ id: c.id, x: c.x, y: c.y, z: c.z, tier: c.tier, open: c.open }));
+const crateList = () => (zm() ? [] : crates).map((c) => ({ id: c.id, x: c.x, y: c.y, z: c.z, tier: c.tier, open: c.open }));
 const loot = new Map();                 // id -> { id, kind:'weapon'|'item', w?, type?, x, y, z, expires }
 let lootSeq = 1;
 const rnd = (a, b) => a + Math.random() * (b - a);
@@ -234,7 +404,7 @@ function openCrate(c, p) {
 
 function sendInventory(p) {
   io.to(p.id).emit('inv', { weapons: weaponInfo(p), slot: p.slot });
-  io.emit('weapon', { id: p.id, w: curW(p)?.id ?? null, r: curW(p)?.rarity ?? 'common' });
+  io.emit('weapon', { id: p.id, w: curW(p)?.id ?? null, r: curW(p)?.rarity ?? 'common', pap: curW(p)?.pap === true });
 }
 
 // A consumable is only picked up if it would actually help.
@@ -246,7 +416,7 @@ function tryConsume(p, type) {
     let any = false;
     for (const w of p.weapons) {
       if (!w) continue;
-      const base = WEAPONS[w.id].reserve, cap = base * 2;
+      const base = getStats(w.id, 'common', w.pap === true).reserve, cap = base * 2;
       if (w.reserve < cap) { w.reserve = Math.min(cap, w.reserve + Math.ceil(base * c.ammo)); any = true; }
     }
     if (!any) return false;
@@ -313,7 +483,7 @@ function pickupWeapon(p, l) {
   p.weapons[slot] = { ...l.w };
   cancelBurst(p);
   p.slot = slot; p.reloadEnd = 0; p.burst = 0;
-  const st = getStats(l.w.id, l.w.rarity);
+  const st = getStats(l.w.id, l.w.rarity, l.w.pap === true);
   p.nextFire = Math.max(p.nextFire, now() + st.draw * 1000);
   sendInventory(p);
   io.to(p.id).emit('toast', `Picked up ${st.name}`);
@@ -321,7 +491,7 @@ function pickupWeapon(p, l) {
 
 function dropCurrent(p) {
   const w = curW(p);
-  if (gg() || p.dead || !w || !isLive()) return;
+  if (gg() || zm() || p.dead || !w || !isLive()) return;           // Gun Game / Zombies: weapons cannot be dropped
   cancelBurst(p);
   p.weapons[p.slot] = null; p.reloadEnd = 0; p.burst = 0;
   const next = p.weapons.findIndex((x) => x);
@@ -334,6 +504,7 @@ function interact(p, d) {
   if (gg() || p.dead || !d || !isLive()) return;
   const s = p.state;
   if (d.k === 'crate') {
+    if (zm()) return;                                                   // no crates in Zombies
     const c = crates[d.id | 0];
     if (c && !c.open && dist2(p, c) < REACH_CRATE + 0.8 && Math.abs(s.y - c.y) < 3) openCrate(c, p);
   } else if (d.k === 'loot') {
@@ -348,7 +519,7 @@ function interact(p, d) {
 function lootTick(t) {
   for (const c of crates) if (c.open && t >= c.respawnAt) { c.open = false; io.emit('crateState', { id: c.id, open: false }); }
   for (const l of [...loot.values()]) if (t >= l.expires) removeLoot(l);
-  if (!isLive() || gg()) return;                                          // Gun Game: no crates / pickups
+  if (!isLive() || gg() || zm()) return;                                  // Gun Game / Zombies: no crates / pickups
   for (const p of players.values()) {
     if (p.dead) continue;
     for (const c of crates) if (!c.open && dist2(p, c) < WALK_OPEN && Math.abs(p.state.y - c.y) < 2.2) openCrate(c, p);
@@ -366,16 +537,17 @@ function endRound(reason) {
   // WINNING team's top 3 and the champion crown goes to that team's top player. FFA is unchanged.
   const isTdm = tdm(), ts = { ...match.teamScore };
   const winnerTeam = isTdm && ts.red !== ts.blue ? (ts.red > ts.blue ? 'red' : 'blue') : null;
-  const rows = isTdm && winnerTeam ? ranked().filter((p) => p.team === winnerTeam) : ranked();
-  const podium = rows.slice(0, 3).map((p) => ({ id: p.id, name: p.name, color: p.color, kills: p.kills, deaths: p.deaths, team: p.team }));
-  const draw = isTdm ? !winnerTeam : (!podium.length || podium[0].kills === 0);       // FFA: nobody scored = "no winner"
+  const isZm = zm();                                                      // Phase 9A: PvE. Nobody "wins"; the podium lists the best 3 by points (no champion, draw = true)
+  const rows = isZm ? [...players.values()].sort((a, b) => (b.points | 0) - (a.points | 0)) : isTdm && winnerTeam ? ranked().filter((p) => p.team === winnerTeam) : ranked();
+  const podium = rows.slice(0, 3).map((p) => ({ id: p.id, name: p.name, color: p.color, kills: p.kills, deaths: p.deaths, team: p.team, ...(isZm ? { points: p.points | 0 } : {}) }));
+  const draw = isZm ? true : isTdm ? !winnerTeam : (!podium.length || podium[0].kills === 0);       // FFA: nobody scored = "no winner"
   match.phase = 'ended';
   match.intermissionEnds = now() + MATCH.intermissionMs;
-  match.result = { n: match.n, reason, draw, winnerId: draw || !podium.length ? null : podium[0].id, podium, mode: match.mode, winnerTeam, teamScores: isTdm ? ts : null };
+  match.result = { n: match.n, reason, draw, winnerId: draw || !podium.length ? null : podium[0].id, podium, mode: match.mode, winnerTeam, teamScores: isTdm ? ts : null, ...(isZm ? { wave: match.wave } : {}) };
   currentChampionId = match.result.winnerId;                              // Phase 6: new winner takes the crown; a draw (no winner) clears it
   io.emit('roundEnd', roundInfo());
   io.emit('scores', scoreboard());
-  console.log(`# round ${match.n} over (${reason}) ${isTdm ? `TDM red ${ts.red} - ${ts.blue} blue, winner: ${winnerTeam || '-'}` : `winner: ${draw ? '-' : podium[0].name}`}`);
+  console.log(`# round ${match.n} over (${reason}) ${isZm ? `Zombies wave ${match.wave}` : isTdm ? `TDM red ${ts.red} - ${ts.blue} blue, winner: ${winnerTeam || '-'}` : `winner: ${draw ? '-' : podium[0].name}`}`);
 }
 
 function startRound() {
@@ -386,7 +558,9 @@ function startRound() {
   match.mode = nextModeId();                                             // Phase 8: voted mode (read BEFORE the votes are cleared below)
   if (switched) crates = makeCrates(nextId);                             // new arena = new crate list (ids/positions differ)
   const modeChanged = match.mode !== lastMode;
-  match.teamScore = { red: 0, blue: 0 };
+  match.teamScore = { red: 0, blue: 0 }; match.wave = 1;
+  match.openDoors.clear(); setOpenDoors(match.openDoors);                // Phase 9B: every door relocks
+  resetBox();                                                            // Phase 9C: the Mystery Box is back at spot 0, idle
   match.n++; match.phase = 'live'; match.endsAt = now() + MATCH.roundMs; match.intermissionEnds = 0; match.result = null;
   for (const l of [...loot.values()]) removeLoot(l);                     // clear old floor loot (each client gets lootGone)
   projectiles.length = 0;                                                // in-flight grenades / rockets never carry over (clients drop theirs on roundStart)
@@ -394,6 +568,7 @@ function startRound() {
   setupTeams();                                                          // Phase 8 (needs last round's kills for the snake draft: before the reset below)
   for (const p of players.values()) {
     p.kills = 0; p.ggTier = 0; p.deaths = 0; p.streak = 0; p.multi = 0; p.lastKillAt = 0; p.lastCombat = 0; p.mapVote = null; p.modeVote = null;
+    p.points = zm() ? ZOMBIES.startPoints : 0;                           // Phase 9A: everybody starts the round with the same points
     resetLife(p);                                                        // starter loadout, full HP/shield, dead = false
   }
   if (!tdm()) {
@@ -410,8 +585,9 @@ function startRound() {
   }
   // roundStart (with mapId + the new crate list) goes out BEFORE the per-player respawns, so a client has already switched to the new
   // arena when it is teleported onto the new map's spawn point.
-  io.emit('roundStart', { ...roundInfo(), crates: crateList() });
+  io.emit('roundStart', { ...roundInfo(), crates: crateList(), openDoors: [...match.openDoors], ...(zm() ? { box: boxInfo() } : {}) });
   for (const p of players.values()) sendRespawn(p);
+  if (zm()) for (const p of players.values()) { sendPoints(p); sendPerks(p); }       // resetLife already cleared the perks; tell the clients (HUD badges)
   io.emit('scores', scoreboard());
   io.emit('teamScores', { ...match.teamScore });
   console.log(`# round ${match.n} started on ${match.mapId}${switched ? ' (map changed)' : ''} mode ${match.mode}${modeChanged ? ' (mode changed)' : ''} (${players.size} players)`);
@@ -447,6 +623,7 @@ function applyDamage(victim, dmg, attacker) {
   victim.shield -= s;
   victim.hp -= dmg - s;
   const dealt = Math.max(0, before - Math.max(0, victim.hp) - victim.shield);
+  if (dmg > 0) victim.lastHurtAt = now();                              // Phase 9A: restarts the passive-regen delay
   if (attacker && attacker !== victim && dealt > 0) {
     victim.dmgLog.push({ id: attacker.id, name: attacker.name, dmg: dealt, t: now() });
   }
@@ -456,6 +633,7 @@ function eliminate(killer, victim, weaponId, head) {
   const tk = now();
   victim.dead = true;
   victim.deaths++;
+  if (zm()) clearPerks(victim);                                          // Phase 9C: perks are lost when you go down
 
   let assist = null;
   const totals = new Map();
@@ -505,26 +683,51 @@ function eliminate(killer, victim, weaponId, head) {
   const st = victim.state;
   st.y = surfaceHeight(st.x, st.z, st.y + 0.5, match.mapId);
   st.vx = st.vy = st.vz = 0;
-  if (!gg()) victim.weapons.forEach((w) => { if (w && !(w.id === 'pistol' && w.rarity === 'common')) dropAt(victim, w, DROP_TTL_MS); });
-  if (victim.heal && !gg()) {
+  if (!gg() && !zm()) victim.weapons.forEach((w) => { if (w && !(w.id === 'pistol' && w.rarity === 'common')) dropAt(victim, w, DROP_TTL_MS); });
+  if (victim.heal && !gg() && !zm()) {
     for (let i = 0; i < victim.heal.n; i++) dropItem(victim, { kind: 'item', type: victim.heal.type }, DROP_TTL_MS);
     victim.heal = null;
   }
-  if (!gg()) for (let i = 0; i < (victim.grenades | 0); i++) dropItem(victim, { kind: 'item', type: 'grenade' }, DROP_TTL_MS);
+  if (!gg() && !zm()) for (let i = 0; i < (victim.grenades | 0); i++) dropItem(victim, { kind: 'item', type: 'grenade' }, DROP_TTL_MS);
   victim.grenades = 0; io.to(victim.id).emit('grenades', { n: 0 });
-  if (!gg() && Math.random() < 0.35) spawnLoot({ kind: 'item', type: Math.random() < 0.5 ? 'shield25' : 'medkit' }, st.x, st.y, st.z, DROP_TTL_MS, null);
-  victim.weapons = [null, null, null];
+  if (!gg() && !zm() && Math.random() < 0.35) spawnLoot({ kind: 'item', type: Math.random() < 0.5 ? 'shield25' : 'medkit' }, st.x, st.y, st.z, DROP_TTL_MS, null);
+  victim.weapons = victim.weapons.map(() => null);
   io.emit('kill', { killer: killer.id, victim: victim.id, kname: killer.name, vname: victim.name, w: weaponId, head, assist, assists, kteam: killer.team, vteam: victim.team });
-  io.to(victim.id).emit('died', { by: killer.id, byName: killer.name, w: weaponId, respawnIn: RESPAWN_MS, x: st.x, y: st.y, z: st.z });
+  io.to(victim.id).emit('died', { by: killer.id, byName: killer.name, w: weaponId, respawnIn: zm() ? 0 : RESPAWN_MS, x: st.x, y: st.y, z: st.z });
   io.emit('scores', scoreboard());
   if (tdm()) io.emit('teamScores', { ...match.teamScore });
   if (killer !== victim) {
     const tier = streakTier(killer);
     if (tier) io.emit('streak', { id: killer.id, name: killer.name, tier, label: STREAK_LABELS[tier], streak: killer.streak, multi: killer.multi });
+    if (zm()) return;                                                                            // Zombies: rounds end only when the whole team is down
     if (tdm() ? TEAM_IDS.some((t) => match.teamScore[t] >= MATCH.tdmKillLimit) : gg() ? killer.ggTier >= GUNGAME_LADDER.length : killer.kills >= MATCH.killLimit) endRound('kills');
   }
 }
 
+
+// Greedy chain: from `firstId`, hop to the nearest not-yet-hit target within `radius` m of the CURRENT link (line of sight required) up to `max` times.
+// Targets are { id, x, y, z, crouch } (feet position); links are aimed at the body centre. Returns the arc segments [x0,y0,z0,x1,y1,z1] and the extra victims.
+function chainArcs(firstId, pool, max, radius) {
+  const mid = (q) => [q.x, q.y + (q.crouch ? 0.6 : 0.95), q.z];
+  const hit = new Set([firstId]), arcs = [], hits = [];
+  let cur = pool.find((q) => q.id === firstId);
+  while (cur && hits.length < max) {
+    const a = mid(cur); let best = null, bd = Infinity, bb = null;
+    for (const q of pool) {
+      if (hit.has(q.id)) continue;
+      const b = mid(q), dd = Math.hypot(b[0] - a[0], b[1] - a[1], b[2] - a[2]);
+      if (dd > radius || dd >= bd || dd < 1e-3) continue;
+      const w = rayWorld(a, [(b[0] - a[0]) / dd, (b[1] - a[1]) / dd, (b[2] - a[2]) / dd], dd, match.mapId);
+      if (w && w.t < dd - 0.1) continue;                                  // a wall blocks the arc
+      best = q; bd = dd; bb = b;
+    }
+    if (!best) break;
+    hit.add(best.id); arcs.push([...a, ...bb]);
+    hits.push({ id: best.id, dir: [(bb[0] - a[0]) / bd, (bb[1] - a[1]) / bd, (bb[2] - a[2]) / bd] });
+    cur = best;
+  }
+  return { arcs, hits };
+}
 
 function handleFire(socket, p, d) {
   if (p.dead || !isLive() || !d || !Array.isArray(d.o) || !Array.isArray(d.d)) return;
@@ -533,7 +736,7 @@ function handleFire(socket, p, d) {
   const t = now();
   const W = curW(p);
   if (!W) return;
-  const st = getStats(W.id, W.rarity);
+  const st = getStats(W.id, W.rarity, W.pap === true);
 
   const sync = () => socket.emit('ammo', { slot: p.slot, mag: W.mag, reserve: W.reserve });
   if (p.reloadEnd) return sync();                        // can't fire mid-reload
@@ -578,12 +781,12 @@ function handleFire(socket, p, d) {
 
   // RPG: no hitscan. A physical rocket leaves the muzzle along the (spread-perturbed) aim and is simulated in the tick loop.
   if (st.projectile === 'rocket') {
-    const dir = spreadDir(aim, spread, d.seed, 0);
+    const dir = spreadDir(aim, spread, d.seed, 0), rs = st.projSpeed || ROCKET_SPEED;     // Ray Gun: faster plasma bolt
     const pr = { id: projSeq++, kind: 'rocket', ownerId: p.id, team: p.team, w: W.id, x: o[0], y: o[1], z: o[2],
-      vx: dir[0] * ROCKET_SPEED, vy: dir[1] * ROCKET_SPEED, vz: dir[2] * ROCKET_SPEED, speed: ROCKET_SPEED, g: 0,
-      dmg: st.damage, radius: st.splashRadius, kb: st.knockback, traveled: 0, maxDist: st.range };
+      vx: dir[0] * rs, vy: dir[1] * rs, vz: dir[2] * rs, speed: rs, g: 0,
+      dmg: st.damage, radius: st.splashRadius, kb: st.knockback, selfMul: st.selfDamageMul || 1, traveled: 0, maxDist: st.range };
     projectiles.push(pr);
-    socket.broadcast.emit('shot', { id: p.id, w: W.id, r: W.rarity, o: o.map(round), ends: [] });
+    socket.broadcast.emit('shot', { id: p.id, w: W.id, r: W.rarity, ...(W.pap ? { pap: true } : {}), o: o.map(round), ends: [] });
     emitProjSpawn(pr);
     return;
   }
@@ -614,7 +817,16 @@ function handleFire(socket, p, d) {
     else ends.push([...e, 0]);
   }
 
-  socket.broadcast.emit('shot', { id: p.id, w: W.id, r: W.rarity, o: o.map(round), ends });
+  // Phase 9D: chain lightning (Wunderwaffe). Arcs from the first thing hit to up to chainCount - 1 more targets. `targets` is the single list of valid
+  // (rewound) enemies, so Zombies targets (Phase 9E) only have to be added there to be chained as well.
+  let arcs = [];
+  if (st.chainCount > 1 && perVictim.size) {
+    const first = perVictim.keys().next().value, ch = chainArcs(first, targets, st.chainCount - 1, st.chainRadius);
+    arcs = ch.arcs.map((a) => a.map(round));
+    for (const c of ch.hits) perVictim.set(c.id, { dmg: st.damage, head: false, dir: c.dir });
+  }
+  socket.broadcast.emit('shot', { id: p.id, w: W.id, r: W.rarity, ...(W.pap ? { pap: true } : {}), o: o.map(round), ends, ...(arcs.length ? { chain: arcs } : {}) });
+  if (arcs.length) socket.emit('chain', { id: p.id, w: W.id, segs: arcs });        // the shooter predicted the bolt, but only the server knows the arcs
 
   for (const [vid, a] of perVictim) {
     const v = players.get(vid);
@@ -674,11 +886,11 @@ function explodeProj(pr) {
   const t = now();
   for (const q of [...players.values()]) {
     if (q.dead) continue;
-    if (q.id !== pr.ownerId && tdm() && pr.team && q.team === pr.team) continue;
+    if (q.id !== pr.ownerId && (zm() || (tdm() && pr.team && q.team === pr.team))) continue;       // Zombies: no player-vs-player splash either
     const s = q.state, cy = s.y + (s.crouch ? 0.6 : 0.95);
     const dx = s.x - x, dy = cy - y, dz = s.z - z, dist = Math.hypot(dx, dy, dz);
     if (dist >= pr.radius) continue;
-    const dmg = Math.round(pr.dmg * (1 - dist / pr.radius));
+    const dmg = Math.round(pr.dmg * (1 - dist / pr.radius) * (q.id === pr.ownerId ? (pr.selfMul || 1) : 1));   // Ray Gun: reduced self splash
     let killed = false;
     if (dmg >= 1) {
       applyDamage(q, dmg, owner);
@@ -697,7 +909,7 @@ function stepRocket(pr, dt) {
   const len = pr.speed * dt, dir = [pr.vx / pr.speed, pr.vy / pr.speed, pr.vz / pr.speed];
   const targets = [];
   for (const q of players.values()) {
-    if (q.dead || q.id === pr.ownerId || (tdm() && pr.team && q.team === pr.team)) continue;
+    if (q.dead || q.id === pr.ownerId || zm() || (tdm() && pr.team && q.team === pr.team)) continue;
     targets.push({ id: q.id, x: q.state.x, y: q.state.y, z: q.state.z, crouch: q.state.crouch });
   }
   const hit = traceShot([pr.x, pr.y, pr.z], dir, len, targets, match.mapId);
@@ -762,6 +974,7 @@ io.on('connection', (socket) => {
     const p = {
       id: socket.id, name, color, epoch: 0, lastT: now(), history: [],
       kills: 0, deaths: 0, streak: 0, multi: 0, lastKillAt: 0, ping: 0, lastCombat: 0, respawnAt: 0, mapVote: null, modeVote: null, team: tdm() ? pickTeam() : null,
+      points: zm() ? ZOMBIES.startPoints : 0, lastHurtAt: 0, maxHp: MAX_HP, maxSlots: ZOMBIES.baseSlots, perks: new Set(),
       state: { x: 0, y: 0, z: 0, vx: 0, vy: 0, vz: 0, yaw: 0, pitch: 0, crouch: false, grounded: true, ads: false },
     };
     resetLife(p);
@@ -773,9 +986,11 @@ io.on('connection', (socket) => {
       weapons: weaponInfo(p), slot: p.slot, hp: p.hp, shield: p.shield, grenades: p.grenades | 0, serverTime: now(),
       crates: crateList(),
       loot: [...loot.values()].map(lootInfo),
-      round: roundInfo(), champion: currentChampionId, mapId: match.mapId,
+      round: roundInfo(), champion: currentChampionId, mapId: match.mapId, openDoors: [...match.openDoors],
+      ...(zm() ? { points: p.points, maxHp: p.maxHp, maxSlots: p.maxSlots, perks: [...p.perks], box: boxInfo() } : {}),
     });
     socket.broadcast.emit('playerJoined', publicInfo(p));
+    if (zm()) sendPoints(p);                                              // Phase 9A: everybody (incl. the joiner, after init) learns the new player's points
     io.emit('scores', scoreboard());
     if (tdm()) io.emit('teamScores', { ...match.teamScore });
     console.log(`+ ${name} joined (${players.size} online)`);
@@ -805,6 +1020,12 @@ io.on('connection', (socket) => {
   });
 
   socket.on('interact', (d) => { const p = players.get(socket.id); if (p) interact(p, d); });
+  socket.on('buyDoor', (d) => { const p = players.get(socket.id); if (p) buyDoor(p, d); });
+  socket.on('buyWall', (d) => { const p = players.get(socket.id); if (p) buyWall(p, d); });      // Phase 9C
+  socket.on('buyPerk', (d) => { const p = players.get(socket.id); if (p) buyPerk(p, d); });
+  socket.on('buyPap', () => { const p = players.get(socket.id); if (p) buyPap(p); });                  // Phase 9D
+  socket.on('useBox', () => { const p = players.get(socket.id); if (p) useBox(p); });
+  socket.on('claimBox', () => { const p = players.get(socket.id); if (p) claimBox(p); });
   socket.on('useHeal', () => { const p = players.get(socket.id); if (p) useHeal(p); });
   socket.on('dropWeapon', () => { const p = players.get(socket.id); if (p) dropCurrent(p); });
   socket.on('throwGrenade', (d) => { const p = players.get(socket.id); if (p) throwGrenade(p, d); });
@@ -868,7 +1089,7 @@ io.on('connection', (socket) => {
   // Phase 7: map vote, only while the podium is up. One vote per player (re-voting changes it); counted in startRound().
   socket.on('voteMap', (d) => {
     const p = players.get(socket.id);
-    if (!p || match.phase !== 'ended' || !d || !isMapId(d.id)) return;
+    if (!p || match.phase !== 'ended' || !d || !isMapId(d.id) || !MAP_ORDER.includes(d.id)) return;   // zombies-only maps cannot be voted
     p.mapVote = d.id;
     socket.emit('myMapVote', d.id);
     io.emit('mapVotes', voteInfo());
@@ -888,10 +1109,10 @@ io.on('connection', (socket) => {
     if (!p || p.dead || p.reloadEnd) return;
     const W = curW(p);
     if (!W) return;
-    const st = getStats(W.id, W.rarity);
+    const st = getStats(W.id, W.rarity, W.pap === true);
     if (W.mag >= st.mag || W.reserve <= 0) return;
     cancelBurst(p);
-    p.reloadEnd = now() + reloadTime(st, W.mag) * 1000;
+    p.reloadEnd = now() + reloadTime(st, W.mag) * 1000 * (p.perks.has('speed') ? PERKS.speed.reloadMul : 1);    // Speed Cola
     p.reloadSlot = p.slot;
     socket.broadcast.emit('reloadStart', { id: p.id });
   });
@@ -899,12 +1120,12 @@ io.on('connection', (socket) => {
   socket.on('switch', (d) => {
     const p = players.get(socket.id);
     const slot = d && d.slot | 0;
-    if (!p || p.dead || slot < 0 || slot > 2 || slot === p.slot || !p.weapons[slot]) return;
+    if (!p || p.dead || slot < 0 || slot >= p.weapons.length || slot === p.slot || !p.weapons[slot]) return;     // Phase 9A: 2 slots in Zombies
     cancelBurst(p);
     p.slot = slot; p.reloadEnd = 0; p.burst = 0; p.revFrom = now();
-    const st = getStats(p.weapons[slot].id, p.weapons[slot].rarity);
+    const st = getStats(p.weapons[slot].id, p.weapons[slot].rarity, p.weapons[slot].pap === true);
     p.nextFire = Math.max(p.nextFire, now() + st.draw * 1000);
-    socket.broadcast.emit('weapon', { id: p.id, w: p.weapons[slot].id, r: p.weapons[slot].rarity });
+    socket.broadcast.emit('weapon', { id: p.id, w: p.weapons[slot].id, r: p.weapons[slot].rarity, pap: p.weapons[slot].pap === true });
   });
 
   // K / Backspace: "I'm stuck" teleport to a safe spawn. Not allowed right after combat, so it can't be used to escape a fight.
@@ -937,14 +1158,20 @@ let scoreAcc = 0;
 setInterval(() => {
   const t = now();
   for (const p of players.values()) {
-    if (p.dead && t >= p.respawnAt) {
+    if (p.dead && !zm() && t >= p.respawnAt) {                            // Zombies: no respawns, a downed player waits for the next round
       resetLife(p);
       respawnPlayer(p, safeSpawn(p));
+    }
+    // Phase 9A: passive healing. After regenDelayMs without damage HP climbs regenRate per second (20 Hz steps); `vitals` goes out whenever the integer HP changes.
+    if (zm() && !p.dead && p.hp < p.maxHp && t - p.lastHurtAt >= ZOMBIES.regenDelayMs) {
+      const before = Math.floor(p.hp);
+      p.hp = Math.min(p.maxHp, p.hp + ZOMBIES.regenRate / TICK_RATE);
+      if (Math.floor(p.hp) !== before) io.to(p.id).emit('vitals', { hp: Math.floor(p.hp), shield: p.shield });
     }
     if (p.reloadEnd && t >= p.reloadEnd) {
       const W = p.weapons[p.reloadSlot];
       if (!W) { p.reloadEnd = 0; continue; }
-      const st = getStats(W.id, W.rarity);
+      const st = getStats(W.id, W.rarity, W.pap === true);
       const take = Math.min(st.mag - W.mag, W.reserve);
       W.mag += take; W.reserve -= take;
       p.reloadEnd = 0; p.revFrom = t;
@@ -953,10 +1180,12 @@ setInterval(() => {
   }
   // Round clock. An empty server holds the clock so the first player to join always gets a full round.
   if (isLive()) {
-    if (!players.size) match.endsAt = t + MATCH.roundMs;
+    if (!players.size) match.endsAt = t + MATCH.roundMs;                  // empty server: the clock (and a Zombies round) is paused
+    else if (zm()) { if ([...players.values()].every((p) => p.dead)) endRound('wiped'); }     // Zombies: no clock, no kill limit; the round ends when the whole team is down
     else if (t >= match.endsAt) endRound('time');
   } else if (t >= match.intermissionEnds) startRound();
   lootTick(t);
+  boxTick(t);                                                            // Phase 9C: Mystery Box roll / claim window
   stepProjectiles(t);
   if ((scoreAcc += 1000 / TICK_RATE) >= 1000) { scoreAcc = 0; io.emit('scores', scoreboard()); }
 
@@ -965,10 +1194,14 @@ setInterval(() => {
     const s = p.state;
     return {
       id: p.id, x: round(s.x), y: round(s.y), z: round(s.z), vx: round(s.vx), vy: round(s.vy), vz: round(s.vz),
-      yaw: round(s.yaw), pitch: round(s.pitch), crouch: s.crouch, grounded: s.grounded, ads: !!s.ads, w: curW(p)?.id ?? null, r: curW(p)?.rarity ?? 'common', dead: p.dead,
+      yaw: round(s.yaw), pitch: round(s.pitch), crouch: s.crouch, grounded: s.grounded, ads: !!s.ads, w: curW(p)?.id ?? null, r: curW(p)?.rarity ?? 'common', ...(curW(p)?.pap ? { pap: true } : {}), dead: p.dead,
     };
   });
   io.volatile.emit('snapshot', { players: list, champion: currentChampionId });
 }, 1000 / TICK_RATE);
+
+// Test hook (tests/zombies-core.test.mjs): Phase 9A has no zombies yet, so nothing in the game can hurt / down a player or award points. With BF_TEST=1 the
+// suite reaches the real server state + functions through this handle (never set in production; no network surface).
+if (process.env.BF_TEST === '1') globalThis.__bfTest = { players, match, applyDamage, eliminate, addPoints, sendPoints, applyPerks, resetLife, box };
 
 server.listen(PORT, () => console.log(`Blockfire running → http://localhost:${PORT}`));

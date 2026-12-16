@@ -53,6 +53,9 @@
   #vignette.on { opacity: 1; transition: none; }
 
   #bars { position: absolute; left: 50%; bottom: 22px; transform: translateX(-50%); width: min(40vw, 340px); }
+  /* Phase 9C: active perk badges (Zombies). Opaque pills tinted with the perk colour, no glow. */
+  #perks { position: absolute; left: 50%; bottom: 62px; transform: translateX(-50%); display: none; gap: 6px; flex-wrap: wrap; justify-content: center; width: min(40vw, 340px); pointer-events: none; }
+  #perks .perk { padding: 2px 8px; font-size: 11px; font-weight: 700; letter-spacing: .04em; text-transform: uppercase; background: var(--panel); border: 2px solid currentColor; border-radius: 10px; text-shadow: 0 1px 2px #000; }
   .bar { position: relative; height: 16px; margin-top: 5px; background: rgba(0,0,0,.55); border: 1px solid rgba(255,255,255,.25); border-radius: 2px; overflow: hidden; }
   .bar > div { height: 100%; transition: width .15s; }
   .bar > span { position: absolute; inset: 0; text-align: center; font-size: 12px; line-height: 16px; font-weight: 700; text-shadow: 0 1px 2px #000; }
@@ -106,6 +109,7 @@
   #rtime.low { color: #ff5a4d; animation: lowpulse 1s ease-in-out infinite; }
   @keyframes lowpulse { 50% { opacity: .55; } }
   #rlead { font-size: 12.5px; opacity: .92; white-space: nowrap; } #rlead b { color: var(--accent); }
+  #rlead.pts { font-size: 18px; font-weight: 800; color: #ffd166; opacity: 1; letter-spacing: .5px; }       /* Phase 9A: Zombies points ($500) */
   /* Phase 8: Team Deathmatch score strip (Red vs Blue) shown in #roundhud instead of the FFA leader line */
   #rteams { display: none; justify-content: center; align-items: stretch; gap: 8px; margin: 3px 0 2px; }
   #rteams .tm { flex: 1 1 0; min-width: 78px; padding: 1px 10px; border-radius: 3px; font-size: 11px; font-weight: 800; letter-spacing: 1px; color: #fff; border: 2px solid transparent; }
@@ -257,9 +261,10 @@
   <div id="prompt"></div>
   <div id="killfeed"></div>
   <div id="bars">
-    <div class="bar"><div id="shbar"></div><span id="shtxt">50</span></div>
+    <div class="bar" id="shwrap"><div id="shbar"></div><span id="shtxt">50</span></div>
     <div class="bar"><div id="hpbar"></div><span id="hptxt">100</span></div>
   </div>
+  <div id="perks"></div>
   <div id="ammo">
     <div id="wname">Sidearm</div>
     <div class="num" id="ammonum">12 <small>/ 60</small></div>

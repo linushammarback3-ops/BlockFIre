@@ -9,6 +9,10 @@
 //  7. world         : Phase 7 public/js/world.js map rebuild against a tracking three stub (disposal, in-place colliders, no leaks, no extra lights)
 //  8. tdm-server    : Phase 8 Team Deathmatch on the real server (team balance, friendly fire, win condition, spawns, mode vote, rebalance)
 //  9. tdm-hud       : Phase 8 TDM HUD in a vm with a fake DOM (team score strip, scoreboard grouping, podium, mode vote, team-tint wiring)
+// 10. zombies-core  : Phase 9A Zombies foundation on the real server (mode selection, 2-slot loadout, no PvP damage, passive regen, points broadcast, team-wipe round end) + Zombies HUD / first-person camera wiring
+// 11. zombies-doors : Phase 9B outpost layout rules, door collision / raycast, buyDoor on the real server, relock on reset, client prompt
+// 13. zombies-pap  : Phase 9D Pack-a-Punch machine (buyPap, upgraded stats / reload / fire rate, reset) + the 6 new Zombies weapons (Ray Gun bolt, Wunderwaffe chain lightning, Mystery Box pool) + client prompt / HUD / models
+// 12. zombies-stations : Phase 9C wall buys + ammo refill, the 3 perks (+ loss on death / round start), Mystery Box roll -> claim -> relocation, client prompts / badges
 import fs from 'fs'; import os from 'os'; import path from 'path'; import { spawnSync } from 'child_process'; import { fileURLToPath } from 'url';
 const root = path.join(path.dirname(fileURLToPath(import.meta.url)), '..'), T = path.join(root, 'tests');
 let bad = 0;
@@ -58,4 +62,20 @@ fs.mkdirSync(path.join(d, 'public')); fs.cpSync(path.join(T, 'tdm-server.test.mj
 run('tdm-server', d, 'test.mjs');
 // 9 (reads main.js directly, like suite 2)
 run('tdm-hud', root, path.join(T, 'tdm-hud.test.mjs'));
+// 10 (real server like suite 8, plus public/ so the test can read main.js + index.html for the HUD vm and the first-person wiring checks)
+d = sandbox(['express', 'socket.io'], [['server', 'server'], ['shared', 'shared'], ['public', 'public']]);
+fs.cpSync(path.join(T, 'zombies-core.test.mjs'), path.join(d, 'test.mjs'));
+run('zombies-core', d, 'test.mjs');
+// 11 (same sandbox shape as suite 10)
+d = sandbox(['express', 'socket.io'], [['server', 'server'], ['shared', 'shared'], ['public', 'public']]);
+fs.cpSync(path.join(T, 'zombies-doors.test.mjs'), path.join(d, 'test.mjs'));
+run('zombies-doors', d, 'test.mjs');
+// 12 (same sandbox shape as suites 10 / 11)
+d = sandbox(['express', 'socket.io'], [['server', 'server'], ['shared', 'shared'], ['public', 'public']]);
+fs.cpSync(path.join(T, 'zombies-stations.test.mjs'), path.join(d, 'test.mjs'));
+run('zombies-stations', d, 'test.mjs');
+// 13 (same sandbox shape as suites 10-12)
+d = sandbox(['express', 'socket.io'], [['server', 'server'], ['shared', 'shared'], ['public', 'public']]);
+fs.cpSync(path.join(T, 'zombies-pap.test.mjs'), path.join(d, 'test.mjs'));
+run('zombies-pap', d, 'test.mjs');
 console.log(bad ? `\n${bad} suite(s) FAILED` : '\nALL SUITES PASSED'); process.exit(bad ? 1 : 0);

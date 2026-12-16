@@ -241,7 +241,7 @@ function buildCompound() {
 
 
   return {
-    id: 'compound', name: 'Compound', BOUNDS, boxes, ramps, pads, spawns, lootCrates,
+    id: 'compound', name: 'Compound', BOUNDS, boxes, ramps, pads, spawns, lootCrates, doors: [], wallBuys: [], perkMachines: [], boxSpots: [], papMachine: null,
     corridor: { x: 50, z0: -20, z1: 0 },     // always-empty strip used by the scripted tests (stand at x = 50, z in [-20, 0])
     symmetric: false, theme: { ground: '#ffffff' },
   };
@@ -349,7 +349,7 @@ function buildSymmetry() {
 
   // ---- jump pads / spawns are mirrored by pad() / spawn() above ----
   return {
-    id: 'symmetry', name: 'Twin Bridges', BOUNDS, boxes, ramps, pads, spawns,
+    id: 'symmetry', name: 'Twin Bridges', BOUNDS, boxes, ramps, pads, spawns, doors: [], wallBuys: [], perkMachines: [], boxSpots: [], papMachine: null,
     lootCrates: lootCrates.map((c, id) => ({ id, ...c })),
     corridor: { x: 50, z0: -20, z1: 20 },
     symmetric: true, theme: { ground: '#c4ccd4' },
@@ -357,10 +357,116 @@ function buildSymmetry() {
 }
 
 // ---------------------------------------------------------------------------------------------------------------------
+// Map 3: "outpost" (Phase 9B, Zombies only). 150 m x 150 m, mirrored left/right. North = -z.
+//
+//      x=-75            -28                  +28              +75
+//   z=-75 +---------------+--------------------+----------------+
+//         |  ZONE 2       |  ZONE 3            |  ZONE 1        |
+//         |  West Wing    D  Vault Hall        C  East Wing     |   C / D at z = -38 (cost 1250)
+//   z=0   |  (figure-8)   +--------------------+  (figure-8)    |
+//         |               B  ZONE 0            A                |   A / B at z = +38 (cost 750)
+//         |               |  Spawn Courtyard   |                |
+//   z=+75 +---------------+--------------------+----------------+
+//
+//   Loops: zone 0 = around the monument; each wing = around two raised decks joined by a catwalk bridge (figure-8 through
+//   the gap under the bridge); zone 3 = around the vault core; all doors open = one outer ring through all four zones.
+//   Rule kept by tests/zombies-doors.test.mjs: two ground-level solids either touch or are >= 6 m apart (no narrow lanes).
+//   Dividing walls are 12 m (with a lintel over each door) so ramp launches / impulse weapons can't skip a door.
+// ---------------------------------------------------------------------------------------------------------------------
+function buildOutpost() {
+  const BOUNDS = 75;
+  const boxes = [], ramps = [], doors = [];
+  const box = (x, z, w, d, y0, y1, color = '#8d99a6', tex = 'concrete') => boxes.push({ x, z, w, d, y0, y1, color, tex });
+  const ramp = (x, z, w, d, h, dir, color = '#c9a66b') => ramps.push({ x, z, w, d, h, dir, color });
+
+  const WALL_H = 12, DOOR_H = 4.2, GAP = 8, OUTER = '#4a525c', DIV = '#6d6257', PILL = '#4b5563', CRATE = '#b07d4f';
+
+  // Boundary walls
+  box(0, -BOUNDS - 1, 2 * BOUNDS + 4, 2, 0, 16, OUTER);
+  box(0, BOUNDS + 1, 2 * BOUNDS + 4, 2, 0, 16, OUTER);
+  box(-BOUNDS - 1, 0, 2, 2 * BOUNDS, 0, 16, OUTER);
+  box(BOUNDS + 1, 0, 2, 2 * BOUNDS, 0, 16, OUTER);
+
+  // Dividing walls at x = +-28 (door gaps at z = +-38) and the courtyard / vault wall at z = 0
+  for (const x of [-28, 28]) {
+    for (const [a, b] of [[-BOUNDS, -38 - GAP / 2], [-38 + GAP / 2, 38 - GAP / 2], [38 + GAP / 2, BOUNDS]]) box(x, (a + b) / 2, 2, b - a, 0, WALL_H, DIV);
+    for (const z of [-38, 38]) box(x, z, 2, GAP, DOOR_H, WALL_H, DIV);                 // lintel over the door gap
+  }
+  box(0, 0, 54, 2, 0, WALL_H, DIV);
+
+  const door = (id, x, z, cost, zones) => doors.push({ id, x, z, w: 1.2, d: GAP, y0: 0, y1: DOOR_H, cost, zones, color: '#7a4a26' });
+  door('A', 28, 38, 750, [0, 1]);
+  door('B', -28, 38, 750, [0, 2]);
+  door('C', 28, -38, 1250, [1, 3]);
+  door('D', -28, -38, 1250, [2, 3]);
+
+  // ---- zone 0: Spawn Courtyard (x -27..27, z 1..75): central monument loop ----
+  box(0, 38, 8, 8, 0, 4, '#7c6f64');
+  box(0, 38, 4, 4, 4, 8, '#9aa0a6');
+  for (const x of [-14, 14]) for (const z of [22, 53]) box(x, z, 2, 2, 0, 1.2, CRATE, 'crate');
+
+  // ---- zones 1 + 2: the wings (x +-29..75): two 3 m decks + catwalk bridge = a figure-8, ramps at both far ends ----
+  for (const s of [1, -1]) {
+    const accent = s > 0 ? '#5b6f8a' : '#5f7a66';
+    for (const sz of [-1, 1]) {
+      box(s * 52, sz * 24, 10, 32, 0, 3, accent, 'metal');                             // deck (|z| 8..40)
+      ramp(s * 52, sz * 43, 10, 6, 3, sz > 0 ? 3 : 2);                                 // ramp up from the far end
+    }
+    box(s * 52, 0, 6, 16, 2.6, 3, '#6f7782', 'metal');                                 // bridge: walk under it, or along the top
+    box(s * 38, 0, 2, 2, 0, 4, PILL); box(s * 66, 0, 2, 2, 0, 4, PILL);
+    for (const x of [38, 66]) for (const z of [-60, 60]) box(s * x, z, 2, 2, 0, 1.2, CRATE, 'crate');
+  }
+
+  // ---- zone 3: Vault Hall (x -27..27, z -75..-1): wide loop around the vault core ----
+  box(0, -38, 14, 14, 0, 6, '#8a7a3a', 'metal');
+  for (const x of [-16, 16]) for (const z of [-56, -20]) box(x, z, 2, 2, 0, 5, PILL);
+  box(0, -62, 10, 1.2, 0, 1.2, '#9aa0a6');
+  box(0, -14, 10, 1.2, 0, 1.2, '#9aa0a6');
+
+  const spawns = [-9, -3, 3, 9].map((x) => ({ x, y: 0, z: 64 }));                      // yaw 0 faces -z: toward the monument
+
+  // ---- Phase 9C: stations (Zombies). Plain data, no colliders: they sit flush against a wall (or against the cabinet's back plate) and never
+  // change the layout rules above. `yaw` = three.js rotation.y of the station mesh: its FRONT normal is (sin yaw, cos yaw) in (x, z), so yaw 0 faces +z,
+  // PI/2 faces +x, PI faces -z, -PI/2 faces -x. `y` is the floor height; the plaque / lid / sign are drawn above it by the client.
+  // Players use a station from < 3.2 m (STATION_REACH); the spot 1.6 m in front of each one is free floor and reachable once the doors are open (tested).
+  const H = Math.PI / 2;
+  const wallBuys = [
+    { id: 'W0', x: -14, y: 0, z: 1.05, yaw: 0, weaponId: 'shotgun', cost: 500, ammoCost: 250, zone: 0 },        // courtyard, south face of the z = 0 wall
+    { id: 'W1', x: 14, y: 0, z: 1.05, yaw: 0, weaponId: 'smg', cost: 750, ammoCost: 375, zone: 0 },
+    { id: 'W2', x: 29.05, y: 0, z: 20, yaw: H, weaponId: 'burst_ar', cost: 1000, ammoCost: 500, zone: 1 },      // East Wing, east face of the x = 28 wall
+    { id: 'W3', x: 74.95, y: 0, z: 0, yaw: -H, weaponId: 'ar', cost: 1250, ammoCost: 625, zone: 1 },            // East Wing, inner face of the east boundary wall
+    { id: 'W4', x: -29.05, y: 0, z: 20, yaw: -H, weaponId: 'auto_shotgun', cost: 1400, ammoCost: 700, zone: 2 }, // West Wing, west face of the x = -28 wall
+  ];
+  const perkMachines = [
+    { id: 'P0', perkId: 'jugg', x: 74.45, y: 0, z: 20, yaw: -H, zone: 1 },
+    { id: 'P1', perkId: 'speed', x: -74.45, y: 0, z: 20, yaw: H, zone: 2 },
+    { id: 'P2', perkId: 'mule', x: 0, y: 0, z: -74.45, yaw: 0, zone: 3 },
+  ];
+  const boxSpots = [                                                                                            // spot 0 is active at round start (the server relocates it)
+    { id: 0, x: -26.4, y: 0, z: 60, yaw: H, zone: 0 },
+    { id: 1, x: 29.6, y: 0, z: 56, yaw: H, zone: 1 },
+    { id: 2, x: -29.6, y: 0, z: -56, yaw: -H, zone: 2 },
+    { id: 3, x: 26.4, y: 0, z: -66, yaw: -H, zone: 3 },
+  ];
+
+  // Phase 9D: the Pack-a-Punch machine hangs on the Vault Hall face of the z = 0 wall (behind doors C / D, the deepest zone). Same 1.5 x 0.9 m cabinet footprint
+  // as the perk machines, front faces -z (yaw PI); the spot 1.6 m in front is free floor.
+  const papMachine = { id: 'pap', x: 0, y: 0, z: -1.45, yaw: Math.PI, zone: 3 };
+
+  return {
+    id: 'outpost', name: 'Outpost', BOUNDS, zombiesOnly: true, boxes, ramps, pads: [], spawns, lootCrates: [], doors, wallBuys, perkMachines, boxSpots, papMachine,
+    corridor: { x: 20, z0: 10, z1: 35 },
+    symmetric: false, theme: { ground: '#b9b0a0' },
+  };
+}
+
+// ---------------------------------------------------------------------------------------------------------------------
 // Registry + active map
 // ---------------------------------------------------------------------------------------------------------------------
-export const MAPS = { compound: buildCompound(), symmetry: buildSymmetry() };
-export const MAP_ORDER = Object.keys(MAPS);                 // rotation order
+export { PAP, PAP_REACH } from './weapons.js';
+export const MAPS = { compound: buildCompound(), symmetry: buildSymmetry(), outpost: buildOutpost() };
+export const ZOMBIES_MAP_ID = 'outpost';
+export const MAP_ORDER = Object.keys(MAPS).filter((id) => !MAPS[id].zombiesOnly);   // FFA / TDM / Gun Game rotation + vote
 export const DEFAULT_MAP_ID = 'compound';
 export const MAP_LIST = MAP_ORDER.map((id) => ({ id, name: MAPS[id].name }));
 export const isMapId = (id) => typeof id === 'string' && Object.prototype.hasOwnProperty.call(MAPS, id);
@@ -375,3 +481,15 @@ export function setActiveMap(id) {
 }
 // Resolve an optional map id (undefined / unknown -> the active map). Used by every shared physics function.
 export const getMap = (id) => (isMapId(id) ? MAPS[id] : MAP);
+
+// ---------------------------------------------------------------------------------------------------------------------
+// Phase 9B: doors. A map's `doors` are boxes that are solid while CLOSED. Which ids are open is one active set (only one
+// arena is live at a time): the server owns it, clients mirror it. blocked() / surfaceHeight() / rayWorld() test closed
+// doors separately from the static solids, so SOLID_CACHE never needs invalidating.
+// ---------------------------------------------------------------------------------------------------------------------
+let openDoors = new Set();
+export function setOpenDoors(ids = []) { openDoors = new Set(ids); }
+export const getOpenDoors = () => [...openDoors];
+export const isDoorOpen = (id) => openDoors.has(id);
+// Horizontal distance from (x, z) to a door's footprint (0 inside it). Shared so the client prompt and server check agree.
+export const doorDistance = (door, x, z) => Math.hypot(Math.max(0, Math.abs(x - door.x) - door.w / 2), Math.max(0, Math.abs(z - door.z) - door.d / 2));

@@ -1,0 +1,1075 @@
+diff -ruN '--exclude=node_modules' '--exclude=.git' orig/HANDOFF.md /home/claude/repo/HANDOFF.md
+--- a/HANDOFF.md	2026-12-14 09:46:56.414721359 +0000
++++ b/HANDOFF.md	2026-12-14 09:46:12.980571311 +0000
+@@ -1,6 +1,7 @@
+-# Blockfire: Handoff Notes (state after Phase 8 + TTK pass 2 / 16 weapons)
++# Blockfire: Handoff Notes (state after Phase 9A Zombies foundation + Phase 8 + TTK pass 2 / 16 weapons)
+ 
+-Written so another dev/AI can continue with only this file and the code. Read sections 1-2 first, 4 for what Phase 4 added, **4b for Phase 6 (champion cosmetics)**, **4c for Phase 7 (multi-map)**, **4d for Phase 8 (Team Deathmatch)**, **4e for the TTK rebalance + 8 new weapon archetypes (current weapon numbers live there)**, 9 before touching anything.
++Written so another dev/AI can continue with only this file and the code. Read sections 1-2 first, 4 for what Phase 4 added, **4b for Phase 6 (champion cosmetics)**, **4c for Phase 7 (multi-map)**, **4d for Phase 8 (Team Deathmatch)**, **4e for the TTK rebalance + 8 new weapon archetypes (current weapon numbers live there)**, **4f for Phase 9A (Zombies PvE mode foundation: first-person camera, points, passive regen)**, 9 before touching anything.
++NOTE: the code also contains Gun Game (`MODES.gungame`, `gg()`), frag grenades (`grenades`, `throwGrenade`, `projSpawn/projPos/projExplode`) and extra weapons (minigun, rpg) that older sections of this file do not describe; read the code for those.
+ 
+ ## 1. What the project is
+ Web-based 3D third-person **PvP-only** looter shooter. Blocky low-poly characters, detailed procedural weapons, medium-detail arena.
+@@ -173,7 +174,35 @@
+ ### Tests
+ `npm test` passes (rig suite iterates all 16 `WEAPONS` / `BUILDERS`). **tests/combat-inventory.test.mjs** had hardcoded 48-dmg pistol headshots (3 headshots = 144): updated to the new 38-dmg headshots (3 headshots = 114, B left at 36 HP, assist share 76 %, 2 + 2 shots = 76 / 76, medkit test expects hp < 40). server-rounds and tdm-server needed no edit (4 pistol headshots = 152 still kill).
+ 
++## 4f. Phase 9A: Zombies PvE mode foundation, first-person camera, points economy, passive healing
++Foundation only: **there are no zombies yet** (no enemy AI, waves, spawning, barricades, wall-buys or perks to buy). Phase 9B+ adds those on top of what is described here. Zombies is co-op: every player is on the same side.
++### Shared (shared/weapons.js)
++- `MODES.zombies = { id:'zombies', name:'Zombies' }` (joins `MODE_ORDER` / `MODE_LIST` automatically, so it is in the podium mode vote and `roundInfo.modes`; `isModeId('zombies')` is true). `modeKillLimit('zombies') === 0` (= no kill limit).
++- `ZOMBIES = { startPoints 500, hitPoints 10, killPoints 60, headKillPoints 100, regenDelayMs 4000, regenRate 25, baseSlots 2, muleKickSlots 3 }`. `hitPoints / killPoints / headKillPoints` are defined but not awarded by anything yet (9B: zombie hit / kill). Nothing else in shared changed.
++### Server (server/index.js)
++- `const zm = () => match.mode === 'zombies'`. First round = `BF_MODE=zombies npm start` (or win the mode vote on a podium).
++- **Player fields**: `p.points` (500 at join and at every `startRound`, 0 in other modes), `p.lastHurtAt` (set by `applyDamage` whenever damage > 0 is dealt; 0 after `resetLife`), `p.maxHp` (`MAX_HP`), `p.maxSlots` (`ZOMBIES.baseSlots`; `applyPerks(p)` sets 3 when `p.perks.has('mulekick')`), `p.perks` (a `Set`, emptied by every `resetLife`, i.e. perks never survive a life reset / round start). `resetLife` in Zombies: `p.hp = p.maxHp`, `p.shield = 0`, `p.heal = null`, `p.grenades = 0`, `p.weapons = [pistol, null]` (`maxSlots` long; 3 entries after a Mule Kick purchase in 9B: call `applyPerks(p)`, then grow `p.weapons` + `sendInventory(p)`).
++- **No PvP**: `sameTeam(a,b)` is now `zm() || (tdm() && same team)`, so the existing friendly-fire plumbing (target list, victim loop, hit / hurt / knockback / kill) skips every player; rocket and grenade splash on other players is skipped too (the owner can still hurt themselves). `lootTick` returns early (no crate walk-open, no ammo auto-pickup), `interact{k:'crate'}` is ignored, `dropCurrent` is ignored, `eliminate` drops nothing, and `crateList()` returns `[]` (so `init.crates` / `roundStart.crates` are empty and the client shows no crates / compass markers). Floor loot can only exist through the `give` admin command; picking it up still works and respects `p.weapons.length`. `switch` is bounded by `p.weapons.length` (slot 2 does not exist with 2 slots).
++- **Passive healing** (first loop of the 20 Hz tick, before the `players.size < 2` snapshot early-return): `zm() && !p.dead && p.hp < p.maxHp && now - p.lastHurtAt >= regenDelayMs` -> `p.hp = min(maxHp, hp + regenRate / TICK_RATE)` (+1.25 per tick = 25 HP/s). `vitals {hp:floor(hp), shield}` is sent to that player only when the integer HP changes (at most +2 per tick). HP is a float on the server while regenerating; the client treats it as a number and displays `ceil`.
++- **Points**: `addPoints(p, n)` (Zombies only, clamps at 0, rounds, no-op in other modes) and `sendPoints(p)`. Event `points { id, points }` is broadcast with `io.emit` on join (after `init`), for every player on `roundStart` (after the respawns) and on every `addPoints`. Only emitted in Zombies. `scoreboard()` rows and `publicInfo()` (so `init.players[]`, `playerJoined`) carry `points` while in Zombies. `init` adds `points, maxHp, maxSlots`; `respawn` adds `points, maxHp, maxSlots` (Zombies only).
++- **Round flow**: `match.wave` (always 1 for now, reset by `startRound`; 9B increments it). `roundInfo()` in Zombies: `endsAt: 0`, `timeLimit: 0`, `killLimit: 0`, `wave`. The main loop does NOT end a Zombies round on the clock and `eliminate` never ends it on kills; the round ends only when `players.size > 0` and every player is dead -> `endRound('wiped')` (checked each tick). An empty server pauses (nothing happens while `!players.size`, same branch as the old clock hold). **Dead players do not respawn in Zombies** (the 3 s respawn timer is skipped, `died.respawnIn` is 0): a downed player spectates the death camera until the round ends and `startRound` resets everybody (points 500, fresh pistol loadout, new spawn). `endRound` in Zombies: `result = { n, reason:'wiped', draw:true, winnerId:null, podium (top 3 by points, entries carry points), mode:'zombies', wave, ... }`, so no champion is crowned (the old champion is cleared).
++- **Test hook**: with `BF_TEST=1` the server sets `globalThis.__bfTest = { players, match, applyDamage, eliminate, addPoints, sendPoints, applyPerks, resetLife }`. Used only by tests/zombies-core.test.mjs (nothing in the game can hurt / down a player or award points yet). Never set in production.
++### Client (public/js/main.js + public/index.html)
++- `isZm = () => round.mode === 'zombies'`, `pointsById` (Map, fed by `init`, `points`, `scores` rows, `respawn`) and `myPoints()` live in the "Phase 8 team helpers" region (self-contained, uses only `round` / `myId`, so hud tests can slice it).
++- **First-person lock** (`updateCamera`): `const fp = isZm() && !dead`; when `fp`: shoulder `sh = 0`, distance `cd = 0.03`, no lift, `myChar.group.visible = false` (frame() then sets `visible = !isFirstPerson() && camDist > 1.1`). Dead = the normal death cam. Scope / ADS logic is unchanged (a scoped weapon's overlay takes over: the viewmodel hides at `scopeK >= 0.3`).
++- **Viewmodel** ("Phase 9A: first-person viewmodel" block above the camera code): `vm = { root, rigs, cur, id, rar, on }`. `camera.add(vm.root)` + `scene.add(camera)`. One camera-local `WeaponRig` per weapon id, created lazily the first time it is held in first person. `vmSync(dt)` (called every frame after the camera update) swaps the rig to match `inv[slot]` (plays `draw`), applies the rarity colour, places the gun at the right hip (camera space (0.24, -0.22, -0.42), scale 0.75, eased to the centre line by `adsK`) and runs `rig.update(dt)`. `hookViewmodel(myChar)` (called in `init`) wraps `myChar.fire / reload / cancelReload / setRev` so every weapon animation, shell eject and pooled muzzle flash is mirrored onto the viewmodel; the `respawn` handler also calls `vm.cur.draw(0.4)`. `tryFire` takes the muzzle from `vmMuzzle()` (camera matrices refreshed) while `vm.on`, so the shot origin / tracer start at the viewmodel barrel; the point-blank rule and `resolveOrigin` are unchanged. **No new lights, no additive meshes** (the rig reuses the pooled FX flash light and the one flash sprite WeaponRig already has).
++- **HUD** (Zombies only): `#shwrap` (the `.bar` that holds `#shbar`, new id in index.html) is hidden in `updateHud`; `#rtime` is hidden and never written (`applyRound` / `updateRoundHud`); `#rnum` shows `Wave N` (`round.wave`); `#rlead` shows `$<points>` (CSS class `.pts`, gold, set by `updateLeader`); `#rmap` shows `Map · Zombies`; the hotbar is rebuilt from `inv.length` (2 slots, 3 with Mule Kick) and has no heal slot; the E prompt is off; `cycleWeapon` wraps over `inv.length`; the death screen says "You are down - wait for the next round". `buildHotbar(); updateHud();` run after `applyRound` in the `init` and `roundStart` handlers so a mode change re-lays out the HUD. The round-end card for Zombies shows `Wave N - team down`, "Everybody went down", the podium shows `$points`, no CHAMPION badge. Debug: `__bf.points`, `__bf.pointsById`, `__bf.vm`.
++### Protocol additions (Phase 9A)
++Server -> client: `points { id, points }` (Zombies only; join, roundStart, every change). `init`, `respawn` (+ `maxHp`, `maxSlots`, `points`, Zombies only), `scores` rows / `init.players[]` / `playerJoined` (+ `points`, Zombies only), `roundInfo` (`wave`, and `endsAt/timeLimit/killLimit = 0` in Zombies), round `result` (`wave`, podium `points`, `reason:'wiped'`). `died.respawnIn = 0` in Zombies. `vitals` is now also sent by passive regeneration. No new client -> server events.
++### Tests (suite 10, tests/zombies-core.test.mjs; suite 8 had two assertions updated)
++Real server with `BF_MODE=zombies BF_TEST=1`, fake clock, fake clients: mode registry / constants, mode selection (`init.round`), 2-slot loadout (+ Mule Kick 3 slots, perks cleared on reset, pickups / drops / switch bounds, no crates, no drops), no PvP (6 headshot-height shots hit nothing, no hit / hurt / knockback, tracers pass through; control round in FFA proves the same shots hurt), passive regen (delay, +25/s, integer `vitals`, strictly increasing, restart on damage, `maxHp` cap, no regen while dead), points broadcast (join, change, clamp, scoreboard, roundStart re-broadcast, silent outside Zombies), no 5:00 clock / no kill limit, wipe -> `roundEnd` `wiped` (a downed player is not respawned, podium by points, no champion), podium mode vote with `zombies`, FFA restores 3 slots / 50 shield / crates, empty-server pause, plus the Zombies HUD in a vm (real Phase 4 HUD block + helper region) and source checks of the first-person camera / viewmodel wiring and the no-lights invariant. tests/tdm-server.test.mjs: `MODE_LIST` is now `ffa,tdm,gungame,zombies` (4 modes).
++### Notes / not done
++- **No browser playtest of 9A.** Unverified by eye: viewmodel position / scale per weapon (long guns such as the sniper / LMG / railgun may poke through nearby walls: there is no wall push-back), muzzle flash look at the camera, ADS pull-in, shell ejection from the viewmodel, death-cam transition, `$points` styling. Tune the numbers in `vmSync` (position / scale / ADS blend).
++- The podium vote keys are bound to 1-4 only (maps 1-2, modes 3-4 + heal key); with 4 modes the 5th / 6th mode (Gun Game / Zombies) can only be voted by clicking. Pre-existing for Gun Game; Zombies makes it a bit more visible.
++- Phase 9B hooks: award `ZOMBIES.hitPoints / killPoints / headKillPoints` through `addPoints`, spend points (negative `addPoints`), buy Mule Kick (`p.perks.add('mulekick'); applyPerks(p)` then extend `p.weapons`), raise `match.wave`, zombie damage must call `applyDamage` (which stamps `lastHurtAt`) and downed players are handled by `eliminate` / the wipe check. Revive / respawn-in-round logic would have to replace the "no respawn in Zombies" rule in the main loop.
++
+ ## 5. Protocol (server <-> client)
++Phase 9A additions: server->client `points{id,points}` and Zombies fields on init / respawn / scores / roundInfo (see 4f).
+ Phase 8 additions: client->server `voteMode{id}`; server->client `teamScores{red,blue}`, `myModeVote(id)`, `team` on init.players/playerJoined/scores rows, `mapVotes` carries mode fields (see 4d).
+ Client -> server: join, state(30 Hz), fire{o,d,seed,t,ads}, reload, switch{slot}, interact{k:'crate'|'loot', id}, dropWeapon, unstuck, timeSync(ack), ping. (unchanged)
+ Server -> client: init{..., crates[], loot[], **round**}, playerJoined, playerLeft, snapshot(20 Hz), correct, shot, hit, hurt, kill, died, respawn, ammo, reloadStart, weapon{id,w,r}, inv{weapons,slot,keepState?}, vitals{hp,shield}, crateState{id,open}, lootSpawn{...,from}, lootGone{id}, scores, toast, plus **new**:
+@@ -201,6 +230,7 @@
+ 5. **character** (Phase 6): `createCharacter` against stub three: crown absent until needed, 6 meshes / 1 group, no PointLight, no additive/transparent material, `setDead` hides + respawn restores, `setChampion(false)` hides, reuse instead of re-allocation, shared geometry/material, spin.
+ Phase 6 additions to existing suites: **server-rounds** asserts champion null at start, set to the round-1 winner in roundEnd / scores / snapshot / late-join init / playerJoined, kept into round 2, transferred to the round-2 winner, cleared when the champion leaves, and null after a draw (the stub socket.io now stores the latest volatile snapshot in `io.lastSnapshot`); **hud** asserts the `#rchamp` badge (shown on a win, hidden on a draw), the podium badge only on 1st place, and `applyChampion` logic (extracted from main.js into a vm).
+ 3. **rig**: builds all 16 WeaponRigs against stub three, runs draw/fire/reload animation ticks and checks muzzle/eject/trim/mag and casing type (sniper = 'rifle').
++10. **zombies-core** (Phase 9A, see 4f): Zombies foundation on the real server (`BF_TEST=1` hook) + Zombies HUD vm + first-person wiring source checks.
+ Also: `node --check` on every .js file in server/, shared/, public/js/, tests/.
+ **NOT done (no browser/GPU in the build environment): a real browser playtest of Phase 4.** Unverified by eye: SMG/sniper model proportions and how they sit in the character's hands, scope overlay look, scoped camera feel, compass legibility, podium styling, banner animation. Do this first (section 8).
+ 
+@@ -225,7 +255,7 @@
+ 5. Ramps must stay axis-aligned (dir 0..3). Angled/surf ramps need new collision in BOTH shared/movement.js and shared/combat.js.
+ 6. Items scattered around a crate use radius 1.1 m; keep crates >= 3 m from platform edges.
+ 7. Server lag-comp history is recorded on state messages (1 s window, rewind clamped to 400 ms).
+-8. Shield/HP do not regenerate; only consumables restore them.
++8. Shield/HP do not regenerate in the PvP modes; only consumables restore them. **(Phase 9A)** In Zombies HP regenerates passively (4f) and there is no shield.
+ 9. FX.addDrop in public/js/weapons.js is unused (kept for reference).
+ 10. Remote-player interpolation is exponential smoothing, not a snapshot buffer.
+ 11. **(Phase 4)** The map has solid geometry in unexpected places for tests: (0,0,10) is inside the tower's south ramp. The open corridor x=50, z in [-20, 0] is clear (used by the server test).
+diff -ruN '--exclude=node_modules' '--exclude=.git' orig/public/index.html /home/claude/repo/public/index.html
+--- a/public/index.html	2026-12-14 09:46:56.412082638 +0000
++++ b/public/index.html	2026-12-14 09:40:41.267355333 +0000
+@@ -106,6 +106,7 @@
+   #rtime.low { color: #ff5a4d; animation: lowpulse 1s ease-in-out infinite; }
+   @keyframes lowpulse { 50% { opacity: .55; } }
+   #rlead { font-size: 12.5px; opacity: .92; white-space: nowrap; } #rlead b { color: var(--accent); }
++  #rlead.pts { font-size: 18px; font-weight: 800; color: #ffd166; opacity: 1; letter-spacing: .5px; }       /* Phase 9A: Zombies points ($500) */
+   /* Phase 8: Team Deathmatch score strip (Red vs Blue) shown in #roundhud instead of the FFA leader line */
+   #rteams { display: none; justify-content: center; align-items: stretch; gap: 8px; margin: 3px 0 2px; }
+   #rteams .tm { flex: 1 1 0; min-width: 78px; padding: 1px 10px; border-radius: 3px; font-size: 11px; font-weight: 800; letter-spacing: 1px; color: #fff; border: 2px solid transparent; }
+@@ -257,7 +258,7 @@
+   <div id="prompt"></div>
+   <div id="killfeed"></div>
+   <div id="bars">
+-    <div class="bar"><div id="shbar"></div><span id="shtxt">50</span></div>
++    <div class="bar" id="shwrap"><div id="shbar"></div><span id="shtxt">50</span></div>
+     <div class="bar"><div id="hpbar"></div><span id="hptxt">100</span></div>
+   </div>
+   <div id="ammo">
+diff -ruN '--exclude=node_modules' '--exclude=.git' orig/public/js/main.js /home/claude/repo/public/js/main.js
+--- a/public/js/main.js	2026-12-14 09:46:56.411011935 +0000
++++ b/public/js/main.js	2026-12-14 09:40:45.249460768 +0000
+@@ -54,7 +54,7 @@
+ let myChar = null;
+ const SENS = 0.0022;
+ const rc = { p: 0, y: 0 }, rcT = { p: 0, y: 0 };   // view recoil: displayed / target offsets (radians)
+-let hp = 100, shield = 50, dead = false, deathUntil = 0, deathAngle = 0, deathPos = { x: 0, y: 0, z: 0 };
++let hp = 100, maxHp = 100, shield = 50, dead = false, deathUntil = 0, deathAngle = 0, deathPos = { x: 0, y: 0, z: 0 };
+ 
+ // Inventory (server is authoritative; client predicts ammo/reload for responsiveness)
+ let inv = [null, null, null], slot = 0, healSlot = null;
+@@ -73,6 +73,10 @@
+ let teamScores = { red: 0, blue: 0 };                 // team kills this round (server-authoritative: roundInfo.teamScores + `teamScores` event)
+ const isTdm = () => round.mode === 'tdm';
+ const isGg = () => round.mode === 'gungame';
++// Phase 9A: Zombies (co-op PvE). First-person camera, points HUD, no shield bar / round clock / crates. `pointsById` is fed by init, `points`, `scores` rows.
++const isZm = () => round.mode === 'zombies';
++const pointsById = new Map();
++const myPoints = () => pointsById.get(myId) | 0;
+ const myTeam = () => (isTdm() ? (teamById.get(myId) ?? null) : null);
+ const isTeammate = (id) => { const t = myTeam(); return !!t && teamById.get(id) === t; };   // friendly fire is off: teammates are never targets
+ // ---- end Phase 8 team helpers ----
+@@ -252,11 +256,12 @@
+   buildHotbar(); updateHud();
+ }
+ 
+-socket.on('init', ({ id, spawn, players, weapons, slot: s, hp: h, shield: sh, heal, grenades: g0, serverTime, crates, loot: lootList, round: rinfo, champion, mapId: mapId0 }) => {
++socket.on('init', ({ id, spawn, players, weapons, slot: s, hp: h, shield: sh, heal, grenades: g0, serverTime, crates, loot: lootList, round: rinfo, champion, mapId: mapId0, points: pts0, maxHp: mhp0 }) => {
+   myId = id;
+   healSlot = heal || null; grenades = g0 | 0;
+   const mine = players.find((p) => p.id === id);
+   myChar = createCharacter(mine.color, null, fx);
++  hookViewmodel(myChar);
+   scene.add(myChar.group);
+   Object.assign(me, createPlayerState(spawn.x, spawn.y, spawn.z));
+   prev = { x: me.x, y: me.y, z: me.z };
+@@ -264,7 +269,8 @@
+   teamById.clear(); players.forEach((p) => teamById.set(p.id, p.team ?? null));
+   players.forEach(addRemote);
+   applyChampion(champion ?? rinfo?.champion ?? null);
+-  hp = h; shield = sh;
++  hp = h; shield = sh; maxHp = mhp0 || 100;
++  pointsById.clear(); players.forEach((p) => { if (p.points !== undefined) pointsById.set(p.id, p.points | 0); }); if (pts0 !== undefined) pointsById.set(id, pts0 | 0);
+   applyLoadout(weapons, s);
+   crates.forEach((c) => loot.addCrate(c));
+   lootList.forEach((l) => loot.addItem(l));
+@@ -276,9 +282,11 @@
+   sizeCompass();
+   if (rinfo) applyRound(rinfo);
+   applyTeams();                                                     // Phase 8: needs round.mode, so after applyRound
++  buildHotbar(); updateHud();                                       // Phase 9A: Zombies hides the shield bar + heal slot (also needs round.mode)
+ });
+ socket.on('playerJoined', (p) => { teamById.set(p.id, p.team ?? null); addRemote(p); applyTeams(); });
+ socket.on('playerLeft', (id) => {
++  pointsById.delete(id);
+   const r = remotes.get(id);
+   if (r) { scene.remove(r.char.group); remotes.delete(id); }
+   teamById.delete(id);
+@@ -314,7 +322,7 @@
+ });
+ socket.on('toast', toast);
+ socket.on('disconnect', () => { msg.textContent = 'Disconnected from server'; });
+-socket.on('scores', (s) => { scores = s; syncTeams(s); updateLeader(); if ($('score').style.display === 'block') renderScores(); });
++socket.on('scores', (s) => { scores = s; syncTeams(s); for (const r of s) if (r.points !== undefined) pointsById.set(r.id, r.points | 0); updateLeader(); if ($('score').style.display === 'block') renderScores(); });
+ 
+ socket.on('ammo', (d) => {
+   const w = inv[d.slot]; if (!w) return;
+@@ -446,21 +454,24 @@
+   buildHotbar(); updateHud();
+ });
+ socket.on('vitals', ({ hp: h, shield: s }) => { hp = h; shield = s; updateHud(); });
++socket.on('points', ({ id, points }) => { pointsById.set(id, points | 0); if (isZm() && id === myId) updateLeader(); });     // Phase 9A
+ socket.on('heal', ({ heal }) => { healSlot = heal; buildHotbar(); });
+ socket.on('died', ({ byName, w, respawnIn, x, y, z }) => {
+   dead = true; mouseHeld = false; adsHeld = false; burstLeft = 0; burstNextAt = 0;
+   deathUntil = performance.now() + respawnIn; deathPos = { x, y, z }; deathAngle = yaw;
+   me.x = x; me.y = y; me.z = z; me.vx = me.vy = me.vz = 0;
+   reloadEnd = 0; myChar.cancelReload(); myChar.setDead(true); myChar.group.visible = true;
+-  $('dby').textContent = `by ${byName} — ${weaponName(w)}`;
++  $('dby').textContent = isZm() ? 'You are down — wait for the next round' : `by ${byName} — ${weaponName(w)}`;
+   $('death').style.display = 'block'; $('reload').style.display = 'none'; $('prompt').style.display = 'none';
+ });
+-socket.on('respawn', ({ x, y, z, epoch: e, hp: h, shield: s, weapons, slot: sl, heal, grenades: g0 }) => {
++socket.on('respawn', ({ x, y, z, epoch: e, hp: h, shield: s, weapons, slot: sl, heal, grenades: g0, points: pts, maxHp: mhp }) => {
+   teleportTo(x, y, z, e);
+-  dead = false; hp = h; shield = s; healSlot = heal || null; grenades = g0 | 0; pitch = 0; rc.p = rc.y = rcT.p = rcT.y = 0;
++  if (pts !== undefined) pointsById.set(myId, pts | 0);
++  dead = false; hp = h; maxHp = mhp || 100; shield = s; healSlot = heal || null; grenades = g0 | 0; pitch = 0; rc.p = rc.y = rcT.p = rcT.y = 0;
+   myChar.setDead(false);
+   applyLoadout(weapons, sl);
+   if (myChar.weaponRig) myChar.weaponRig.draw(0.4);
++  if (vm.cur) vm.cur.draw(0.4);
+   $('death').style.display = 'none';
+ });
+ 
+@@ -472,6 +483,7 @@
+   if (switched && info.crates) info.crates.forEach((c) => loot.addCrate(c));
+   myMapVote = null; myModeVote = null;
+   applyRound(info); applyChampion(info.champion); applyTeams();                 // Phase 8: the new round may be TDM (or FFA again)
++  buildHotbar(); updateHud();                                                    // Phase 9A: ... or Zombies (no shield bar / heal slot)
+   $('streak').textContent = '';
+   toast(`Round ${info.n} — go!${switched ? ' · ' + (info.mapName || '') : ''}${isTdm() ? ' · Team Deathmatch' : ''}`); SFX.roundStart();
+ });
+@@ -515,7 +527,7 @@
+   w.mag += take; w.reserve -= take; reloadEnd = 0; updateHud();
+ }
+ function cycleWeapon() {
+-  for (let i = 1; i <= 3; i++) { const n = (slot + i) % 3; if (inv[n]) { switchTo(n); return; } }
++  for (let i = 1; i <= inv.length; i++) { const n = (slot + i) % inv.length; if (inv[n]) { switchTo(n); return; } }       // Phase 9A: 2 slots in Zombies (3 with Mule Kick)
+ }
+ // Pump / bolt cycle sound a moment after the shot (shotgun pump, sniper bolt).
+ const cycleSfx = (id, vol) => setTimeout(() => (id === 'sniper' ? SFX.bolt(vol) : SFX.pump(vol)), id === 'sniper' ? 450 : 250);
+@@ -523,7 +535,7 @@
+ function interact() { if (promptTarget) socket.emit('interact', { k: promptTarget.k, id: promptTarget.id }); }
+ function updatePrompt() {
+   const el = $('prompt');
+-  promptTarget = (dead || !roundLive() || isGg()) ? null : loot.nearest(me.x, me.y, me.z);
++  promptTarget = (dead || !roundLive() || isGg() || isZm()) ? null : loot.nearest(me.x, me.y, me.z);
+   if (!promptTarget) { el.style.display = 'none'; return; }
+   let html;
+   if (promptTarget.k === 'crate') html = '<b>E</b> Open loot crate';
+@@ -617,7 +629,7 @@
+   //    (target "kissing" us, muzzle poking through/behind it), shoot straight down the crosshair ray instead.
+   //    This is the fix for "hit effects but no damage" at melee range. Both sides then validate with the
+   //    shared resolveOrigin(), so client prediction and server authority use identical origins.
+-  myChar.muzzleWorld(_m);
++  if (vm.on && vm.cur) vmMuzzle(_m); else myChar.muzzleWorld(_m);     // Phase 9A: first person fires from the viewmodel's muzzle
+   const from = _m.clone();
+   const muzzleAhead = (from.x - camStart[0]) * camDir[0] + (from.y - camStart[1]) * camDir[1] + (from.z - camStart[2]) * camDir[2];
+   const pointBlank = aimHit.t <= muzzleAhead + 0.25;
+@@ -673,6 +685,47 @@
+ 
+ let recoilDecay = 8;
+ 
++// ---------- Phase 9A: first-person viewmodel (Zombies) ----------
++// In Zombies the camera sits at the eye and the character body is hidden, so the gun is drawn by a camera-local WeaponRig (one per weapon id,
++// created lazily the first time that weapon is held in first person). It mirrors myChar's weapon events (fire / reload / cancelReload / rev / draw,
++// forwarded by hookViewmodel) and is kept in sync with `inv[slot]` every frame. Same WeaponRig class => same animations, shells and pooled muzzle
++// flash light (no new lights, no additive meshes). `vm.root` is a child of the camera; the camera itself is a child of the scene.
++const vm = { root: new THREE.Group(), rigs: {}, cur: null, id: null, rar: null, on: false };
++vm.root.visible = false;
++camera.add(vm.root); scene.add(camera);
++const isFirstPerson = () => isZm() && !dead;
++function vmSync(dt) {
++  const w = inv[slot], want = isFirstPerson() && !!w;
++  if (want) {
++    if (w.id !== vm.id) {                                            // weapon changed (or first use): swap the rig + play its draw animation
++      if (vm.cur) vm.cur.group.visible = false;
++      if (!vm.rigs[w.id]) { vm.rigs[w.id] = new WeaponRig(w.id, fx); vm.root.add(vm.rigs[w.id].group); }
++      vm.cur = vm.rigs[w.id]; vm.id = w.id; vm.rar = null;
++      vm.cur.group.visible = true; vm.cur.draw(wstats(w).draw);
++    }
++    if (w.rarity !== vm.rar) { vm.cur.setRarityColor(RARITY[w.rarity].color); vm.rar = w.rarity; }
++  }
++  vm.on = want;
++  vm.root.visible = want && scopeK < 0.3;                            // a scoped weapon hands over to the scope overlay
++  if (!want) return;
++  // Right-hand hip position in camera space; ADS pulls the gun to the centre line. Barrel points down -Z like in the character rig.
++  const k = adsK;
++  vm.root.position.set(0.24 * (1 - k) + 0.02 * k, -0.22 * (1 - k) - 0.14 * k, -0.42);
++  vm.root.rotation.set(0.02, 0.05 * (1 - k), 0);
++  vm.root.scale.setScalar(0.75);
++  vm.cur.update(dt);
++}
++function vmMuzzle(out) {                                              // world position of the first-person muzzle (needs fresh matrices: the camera moved this frame)
++  camera.updateMatrixWorld(true);
++  return vm.cur.muzzle.getWorldPosition(out);
++}
++function hookViewmodel(ch) {                                          // forward the local character's weapon events to the viewmodel rig (methods use closures, not `this`)
++  for (const [name, fn] of [['fire', () => vm.cur && vm.on && vm.cur.fire()], ['reload', (d) => vm.cur && vm.cur.reload(d)],
++    ['cancelReload', () => vm.cur && vm.cur.cancelReload()], ['setRev', (k) => vm.cur && vm.on && vm.cur.setRev(k)]]) {
++    const orig = ch[name]; ch[name] = (...a) => { orig(...a); fn(...a); };
++  }
++}
++
+ // ---------- Camera (over-the-shoulder, collision-safe) ----------
+ const SHOULDER = 0.7, CAM_DIST = 4.2, ADS_SHOULDER = 0.9, ADS_DIST = 2.7;
+ let camFrac = 1, eyeH = 1.55;
+@@ -689,9 +742,11 @@
+ 
+   // Scope weapons: as scopeK -> 1 the camera slides to the player's eye (true scoped view, body hidden). Never exactly 0 distance.
+   const sc = scopeK * 0.97;
+-  const sh = (SHOULDER + (ADS_SHOULDER - SHOULDER) * adsK) * (1 - sc), cd = (CAM_DIST + (ADS_DIST - CAM_DIST) * adsK) * (1 - sc);
++  let sh = (SHOULDER + (ADS_SHOULDER - SHOULDER) * adsK) * (1 - sc), cd = (CAM_DIST + (ADS_DIST - CAM_DIST) * adsK) * (1 - sc);
++  const fp = isZm() && !dead;                                          // Phase 9A: Zombies = locked first person (camera 3 cm behind the eye, body hidden)
++  if (fp) { sh = 0; cd = 0.03; myChar.group.visible = false; }
+   _dir.copy(_r).multiplyScalar(sh).addScaledVector(_f, -cd);
+-  _dir.y += 0.15 * (1 - sc);
++  _dir.y += fp ? 0 : 0.15 * (1 - sc);
+   const len = _dir.length();
+   _dir.divideScalar(len);
+ 
+@@ -751,6 +806,7 @@
+     else d.innerHTML = `<b>${i + 1}</b>empty`;
+     hb.appendChild(d);
+   });
++  if (isZm()) return;                                                   // Phase 9A: Zombies shows only the weapon slots (2, or 3 with Mule Kick): no heal slot, no grenades
+   const hd = document.createElement('div');
+   hd.className = 'slot' + (healSlot ? '' : ' empty');
+   if (healSlot) { const c = CONSUMABLES[healSlot.type]; hd.style.borderColor = c.color; hd.innerHTML = `<b>4/Q</b>${c.name} ×${healSlot.n}`; }
+@@ -763,7 +819,9 @@
+ }
+ 
+ function updateHud() {
+-  $('hpbar').style.width = `${Math.max(0, hp)}%`; $('hptxt').textContent = Math.ceil(hp);
++  const zmHud = isZm();
++  $('shwrap').style.display = zmHud ? 'none' : '';                      // Phase 9A: no shields in Zombies
++  $('hpbar').style.width = `${Math.max(0, Math.min(100, (hp / (maxHp || 100)) * 100))}%`; $('hptxt').textContent = Math.ceil(hp);
+   $('shbar').style.width = `${(Math.max(0, shield) / 50) * 100}%`; $('shtxt').textContent = Math.ceil(shield);
+   [...$('hotbar').children].forEach((el, i) => el.classList.toggle('on', i === slot));
+   const w = inv[slot];
+@@ -827,8 +885,9 @@
+ function applyRound(info) {
+   round = { ...round, ...info };
+   if (info.teamScores) teamScores = info.teamScores;                   // Phase 8: every roundInfo carries the team scores
+-  $('rnum').textContent = `Round ${round.n}`;
+-  $('rmap').textContent = [round.mapName, isTdm() ? (round.modeName || 'Team Deathmatch') : isGg() ? (round.modeName || 'Gun Game') : ''].filter(Boolean).join(' · ');
++  $('rnum').textContent = isZm() ? `Wave ${round.wave || 1}` : `Round ${round.n}`;       // Phase 9A: Zombies shows the wave instead of the round
++  $('rtime').style.display = isZm() ? 'none' : '';                                   // ... and has no countdown
++  $('rmap').textContent = [round.mapName, isTdm() ? (round.modeName || 'Team Deathmatch') : isGg() ? (round.modeName || 'Gun Game') : isZm() ? (round.modeName || 'Zombies') : ''].filter(Boolean).join(' · ');
+   lastSec = -1;
+   updateLeader();
+   if (round.phase === 'ended' && round.result) showRoundEnd(round); else { $('roundend').style.display = 'none'; renderMapVote(round); }
+@@ -845,9 +904,10 @@
+ }
+ function updateLeader() {
+   const rows = [...scores].sort((a, b) => b.kills - a.kills || a.deaths - b.deaths), top = rows[0], el = $('rlead');
+-  el.textContent = '';
++  el.textContent = ''; el.classList.toggle('pts', isZm());
+   if (isTdm()) { updateTeamHud(); return; }
+   $('rteams').style.display = 'none';
++  if (isZm()) { el.textContent = `$${myPoints()}`; return; }          // Phase 9A: Zombies shows your points (`$500`) instead of the kill leader
+   if (isGg()) {                                                    // Gun Game: show ladder progress (kills + 1, capped at the last rung)
+     const tier = (s) => Math.min((s?.kills || 0) + 1, round.killLimit), mine = scores.find((s) => s.id === myId);
+     const b = document.createElement('b'); b.textContent = top ? (top.id === myId ? 'You' : top.name) : 'You';
+@@ -862,6 +922,7 @@
+   if (mine && top.id !== myId) el.append(` · You ${mine.kills}`);
+ }
+ function updateRoundHud() {
++  if (isZm()) { if (!roundLive()) $('rcount').textContent = Math.max(0, Math.ceil((round.intermissionEnds - serverNow()) / 1000)); return; }   // Phase 9A: no clock
+   const sec = Math.ceil((roundLive() ? Math.max(0, round.endsAt - serverNow()) : 0) / 1000);
+   if (sec !== lastSec) {
+     lastSec = sec;
+@@ -872,10 +933,14 @@
+ }
+ function showRoundEnd(info) {
+   const r = info.result, pod = $('podium'); pod.textContent = '';
+-  const team = r.mode === 'tdm';                                 // Phase 8: Team Deathmatch round (podium = the winning team's top players)
++  const team = r.mode === 'tdm', zmr = r.mode === 'zombies';        // Phase 8: Team Deathmatch round (podium = the winning team's top players); Phase 9A: Zombies (podium = top points)
+   mouseHeld = false; $('prompt').style.display = 'none';
+   $('rtitle').textContent = `ROUND ${r.n} COMPLETE`;
+-  if (team) {
++  if (zmr) {
++    $('rwinner').textContent = `Wave ${r.wave || info.wave || 1} - team down`; $('rwinner').style.color = '';
++    $('rscore').style.display = 'none'; $('rchamp').style.display = 'none';
++    $('rreason').textContent = 'Everybody went down';
++  } else if (team) {
+     const wt = r.winnerTeam && TEAMS[r.winnerTeam], ts = r.teamScores || { red: 0, blue: 0 };
+     $('rwinner').textContent = wt ? `${wt.name} Team wins` : 'Draw';
+     $('rwinner').style.color = wt ? wt.color : '';
+@@ -894,8 +959,8 @@
+     const e = r.podium[i]; if (!e) continue;
+     const d = document.createElement('div'); d.className = `pod p${i + 1}${e.id === myId ? ' me' : ''}${team && e.team ? ' t-' + e.team : ''}`;
+     const n = document.createElement('div'); n.className = 'pn'; n.textContent = e.name;
+-    if (!r.draw && e.id === r.winnerId) { const cb = document.createElement('span'); cb.className = 'champ'; cb.textContent = 'CHAMPION'; n.appendChild(cb); }
+-    const k = document.createElement('div'); k.className = 'pk'; k.textContent = `${e.kills} kills · ${e.deaths} deaths`;
++    if (!zmr && !r.draw && e.id === r.winnerId) { const cb = document.createElement('span'); cb.className = 'champ'; cb.textContent = 'CHAMPION'; n.appendChild(cb); }
++    const k = document.createElement('div'); k.className = 'pk'; k.textContent = zmr ? `$${e.points | 0}` : `${e.kills} kills · ${e.deaths} deaths`;
+     const b = document.createElement('div'); b.className = 'bar'; b.textContent = i + 1;
+     d.append(n, k, b); pod.appendChild(d);
+   }
+@@ -1077,8 +1142,9 @@
+       $('dtimer').textContent = Math.max(0, (deathUntil - now) / 1000).toFixed(1);
+     } else {
+       const camDist = updateCamera(rx, ry, rz, dt);
+-      myChar.group.visible = camDist > 1.1;
++      myChar.group.visible = !isFirstPerson() && camDist > 1.1;
+     }
++    vmSync(dt);
+ 
+     updateRev(dt);
+     if (!dead && locked() && roundLive()) tryFire(now);          // no shooting during the round-end intermission
+@@ -1124,4 +1190,4 @@
+ requestAnimationFrame(frame);
+ 
+ // Debug handle for automated tests / console poking.
+-window.__bf = { get round() { return round; }, get teamScores() { return teamScores; }, get team() { return myTeam(); }, teamById, get championId() { return championId; }, get scopeK() { return scopeK; }, setView(y, p) { yaw = y; pitch = p; }, fx, get adsK() { return adsK; }, me, remotes, get inv() { return inv; }, get hp() { return hp; }, get dead() { return dead; }, get slot() { return slot; }, socket, camera, scene, loot, get crates() { return loot.crates; } };
++window.__bf = { get round() { return round; }, get teamScores() { return teamScores; }, get team() { return myTeam(); }, teamById, get championId() { return championId; }, get points() { return myPoints(); }, pointsById, vm, get scopeK() { return scopeK; }, setView(y, p) { yaw = y; pitch = p; }, fx, get adsK() { return adsK; }, me, remotes, get inv() { return inv; }, get hp() { return hp; }, get dead() { return dead; }, get slot() { return slot; }, socket, camera, scene, loot, get crates() { return loot.crates; } };
+diff -ruN '--exclude=node_modules' '--exclude=.git' orig/server/index.js /home/claude/repo/server/index.js
+--- a/server/index.js	2026-12-14 09:46:56.412533871 +0000
++++ b/server/index.js	2026-12-14 09:42:53.596558975 +0000
+@@ -9,7 +9,7 @@
+ import {
+   getStats, reloadTime, spreadDeg, spreadDir, damageAtRange, startingLoadout, newWeaponInstance, WEAPONS,
+   RARITY_ORDER, LOOT, CONSUMABLES, rollRarity, rollWeaponId, rollConsumable, MATCH, STREAK_LABELS,
+-  MODES, MODE_ORDER, MODE_LIST, DEFAULT_MODE, isModeId, modeKillLimit, TEAMS, TEAM_IDS, GUNGAME_LADDER,
++  MODES, MODE_ORDER, MODE_LIST, DEFAULT_MODE, isModeId, modeKillLimit, TEAMS, TEAM_IDS, GUNGAME_LADDER, ZOMBIES,
+ } from '../shared/weapons.js';
+ 
+ const __dirname = path.dirname(fileURLToPath(import.meta.url));
+@@ -54,7 +54,10 @@
+ const tdm = () => match.mode === 'tdm';
+ // Gun Game: free-for-all where every kill swaps your gun for the next rung of GUNGAME_LADDER; no looting, crates or drops.
+ const gg = () => match.mode === 'gungame';
+-const sameTeam = (a, b) => tdm() && !!a.team && a.team === b.team;
++// Phase 9A: Zombies is co-op PvE. Every player is on the same side: no player-vs-player damage, hit markers or knockback (sameTeam is the one switch
++// that handleFire's target list + victim loop already honour), no crates, no floor loot, no drops.
++const zm = () => match.mode === 'zombies';
++const sameTeam = (a, b) => zm() || (tdm() && !!a.team && a.team === b.team);
+ // Spawn candidates for a player: in TDM on a symmetric map (team-tagged spawns) their own base; otherwise (FFA, or `compound`) every spawn.
+ function spawnPool(p) {
+   const all = curMap().spawns;
+@@ -80,7 +83,7 @@
+ // Phase 8: `mode` ('ffa' | 'tdm') is chosen per round like the map (voted on the podium; no votes / ties keep the current mode). BF_MODE picks the
+ // first round's mode (default ffa). `teamScore` = team kills this round (persists when players leave); reset by startRound().
+ const START_MODE = isModeId(process.env.BF_MODE) ? process.env.BF_MODE : DEFAULT_MODE;
+-const match = { n: 1, phase: 'live', endsAt: now() + MATCH.roundMs, intermissionEnds: 0, result: null, mapId: DEFAULT_MAP_ID, mode: START_MODE, teamScore: { red: 0, blue: 0 } };
++const match = { n: 1, phase: 'live', endsAt: now() + MATCH.roundMs, intermissionEnds: 0, result: null, mapId: DEFAULT_MAP_ID, mode: START_MODE, teamScore: { red: 0, blue: 0 }, wave: 1 };
+ const isLive = () => match.phase === 'live';
+ // Phase 7: multi-map. `match.mapId` is the arena of the CURRENT round. startRound() switches to the next map: the one most voted for
+ // during the intermission (voteMap), otherwise simple rotation through MAP_ORDER. The server always passes the id explicitly to the
+@@ -108,8 +111,8 @@
+ // round, a round ends in a draw, or the champion leaves. Purely cosmetic: it never touches combat, loot or movement.
+ let currentChampionId = null;
+ const roundInfo = () => ({
+-  n: match.n, phase: match.phase, endsAt: match.endsAt, intermissionEnds: match.intermissionEnds,
+-  timeLimit: MATCH.roundMs, killLimit: modeKillLimit(match.mode), result: match.phase === 'ended' ? match.result : null,
++  n: match.n, phase: match.phase, endsAt: zm() ? 0 : match.endsAt, intermissionEnds: match.intermissionEnds,       // Phase 9A: Zombies has no round clock (endsAt / timeLimit 0)
++  timeLimit: zm() ? 0 : MATCH.roundMs, killLimit: modeKillLimit(match.mode), ...(zm() ? { wave: match.wave } : {}), result: match.phase === 'ended' ? match.result : null,
+   mode: match.mode, modeName: MODES[match.mode].name, modes: MODE_LIST, teamScores: { ...match.teamScore },
+   champion: currentChampionId,
+   mapId: match.mapId, mapName: mapName(match.mapId), maps: MAP_LIST,
+@@ -119,10 +122,10 @@
+ 
+ const weaponInfo = (p) => p.weapons.map((w) => (w ? { ...w } : null));
+ const curW = (p) => p.weapons[p.slot] || null;
+-const publicInfo = (p) => ({ id: p.id, name: p.name, color: p.color, w: curW(p)?.id ?? null, r: curW(p)?.rarity ?? 'common', dead: p.dead, champ: p.id === currentChampionId, team: p.team, ...p.state });
++const publicInfo = (p) => ({ id: p.id, name: p.name, color: p.color, w: curW(p)?.id ?? null, r: curW(p)?.rarity ?? 'common', dead: p.dead, champ: p.id === currentChampionId, team: p.team, ...(zm() ? { points: p.points | 0 } : {}), ...p.state });
+ 
+ function scoreboard() {
+-  return [...players.values()].map((p) => ({ id: p.id, name: p.name, kills: p.kills, deaths: p.deaths, ping: p.ping, champ: p.id === currentChampionId, team: p.team }));
++  return [...players.values()].map((p) => ({ id: p.id, name: p.name, kills: p.kills, deaths: p.deaths, ping: p.ping, champ: p.id === currentChampionId, team: p.team, ...(zm() ? { points: p.points | 0 } : {}) }));
+ }
+ 
+ // ---- Phase 8: team assignment / balance ----
+@@ -156,9 +159,15 @@
+   rebalanceTeams();
+ }
+ 
++// Phase 9A: perks decide the inventory size (Mule Kick = 3 slots, otherwise 2). Perks are lost on every life reset / round start.
++function applyPerks(p) {
++  p.maxSlots = p.perks.has('mulekick') ? ZOMBIES.muleKickSlots : ZOMBIES.baseSlots;
++}
+ function resetLife(p) {
+-  p.hp = MAX_HP; p.shield = MAX_SHIELD; p.dead = false;
+-  p.weapons = gg() ? [newWeaponInstance(GUNGAME_LADDER[Math.min(p.ggTier || 0, GUNGAME_LADDER.length - 1)], 'common'), null, null] : startingLoadout();
++  p.perks = new Set(); p.maxHp = MAX_HP; applyPerks(p);
++  p.hp = p.maxHp; p.shield = zm() ? 0 : MAX_SHIELD; p.dead = false; p.lastHurtAt = 0;                 // Zombies: no shields, HP regenerates passively
++  p.weapons = zm() ? Array.from({ length: p.maxSlots }, (_, i) => (i === 0 ? newWeaponInstance('pistol') : null))
++    : gg() ? [newWeaponInstance(GUNGAME_LADDER[Math.min(p.ggTier || 0, GUNGAME_LADDER.length - 1)], 'common'), null, null] : startingLoadout();
+   p.slot = 0; p.heal = null; p.dmgLog = [];
+   p.reloadEnd = 0; p.nextFire = 0; p.burst = 0; p.lastShot = 0; p.nextHeal = 0; p.burstLeft = 0; p.volleyEnd = 0;
+   p.grenades = 0; p.nextThrow = 0;                                       // frag grenades are lost on death / round reset (and never exist in Gun Game)
+@@ -175,10 +184,18 @@
+   p.state = { ...p.state, x: s.x, y: s.y, z: s.z, vx: 0, vy: 0, vz: 0 };
+ }
+ function sendRespawn(p) {
+-  io.to(p.id).emit('respawn', { x: p.state.x, y: p.state.y, z: p.state.z, epoch: p.epoch, hp: p.hp, shield: p.shield, weapons: weaponInfo(p), slot: p.slot, heal: p.heal, grenades: gg() ? 0 : (p.grenades | 0) });
++  io.to(p.id).emit('respawn', { x: p.state.x, y: p.state.y, z: p.state.z, epoch: p.epoch, hp: p.hp, shield: p.shield, weapons: weaponInfo(p), slot: p.slot, heal: p.heal, grenades: gg() ? 0 : (p.grenades | 0), ...(zm() ? { points: p.points | 0, maxHp: p.maxHp, maxSlots: p.maxSlots } : {}) });
+ }
+ function respawnPlayer(p, s) { placePlayer(p, s); sendRespawn(p); }
+ 
++// Phase 9A: points economy. `points` { id, points } is broadcast to everybody (co-op: the HUD / scoreboard may show every player's points).
++const sendPoints = (p) => io.emit('points', { id: p.id, points: p.points | 0 });
++function addPoints(p, n) {                                            // n may be negative (spending, Phase 9B); never below 0; only exists in Zombies
++  if (!zm() || !n) return;
++  p.points = Math.max(0, (p.points | 0) + Math.round(n));
++  sendPoints(p);
++}
++
+ function teleport(p, s, socket) {
+   p.epoch++;
+   p.lastT = now();
+@@ -194,7 +211,7 @@
+ const DROP_TTL_MS = 25000;
+ const makeCrates = (mapId) => getMap(mapId).lootCrates.map((c) => ({ ...c, open: false, respawnAt: 0 }));
+ let crates = makeCrates(match.mapId);                // rebuilt from the new map's lootCrates whenever the map changes (startRound)
+-const crateList = () => crates.map((c) => ({ id: c.id, x: c.x, y: c.y, z: c.z, tier: c.tier, open: c.open }));
++const crateList = () => (zm() ? [] : crates).map((c) => ({ id: c.id, x: c.x, y: c.y, z: c.z, tier: c.tier, open: c.open }));
+ const loot = new Map();                 // id -> { id, kind:'weapon'|'item', w?, type?, x, y, z, expires }
+ let lootSeq = 1;
+ const rnd = (a, b) => a + Math.random() * (b - a);
+@@ -321,7 +338,7 @@
+ 
+ function dropCurrent(p) {
+   const w = curW(p);
+-  if (gg() || p.dead || !w || !isLive()) return;
++  if (gg() || zm() || p.dead || !w || !isLive()) return;           // Gun Game / Zombies: weapons cannot be dropped
+   cancelBurst(p);
+   p.weapons[p.slot] = null; p.reloadEnd = 0; p.burst = 0;
+   const next = p.weapons.findIndex((x) => x);
+@@ -334,6 +351,7 @@
+   if (gg() || p.dead || !d || !isLive()) return;
+   const s = p.state;
+   if (d.k === 'crate') {
++    if (zm()) return;                                                   // no crates in Zombies
+     const c = crates[d.id | 0];
+     if (c && !c.open && dist2(p, c) < REACH_CRATE + 0.8 && Math.abs(s.y - c.y) < 3) openCrate(c, p);
+   } else if (d.k === 'loot') {
+@@ -348,7 +366,7 @@
+ function lootTick(t) {
+   for (const c of crates) if (c.open && t >= c.respawnAt) { c.open = false; io.emit('crateState', { id: c.id, open: false }); }
+   for (const l of [...loot.values()]) if (t >= l.expires) removeLoot(l);
+-  if (!isLive() || gg()) return;                                          // Gun Game: no crates / pickups
++  if (!isLive() || gg() || zm()) return;                                  // Gun Game / Zombies: no crates / pickups
+   for (const p of players.values()) {
+     if (p.dead) continue;
+     for (const c of crates) if (!c.open && dist2(p, c) < WALK_OPEN && Math.abs(p.state.y - c.y) < 2.2) openCrate(c, p);
+@@ -366,16 +384,17 @@
+   // WINNING team's top 3 and the champion crown goes to that team's top player. FFA is unchanged.
+   const isTdm = tdm(), ts = { ...match.teamScore };
+   const winnerTeam = isTdm && ts.red !== ts.blue ? (ts.red > ts.blue ? 'red' : 'blue') : null;
+-  const rows = isTdm && winnerTeam ? ranked().filter((p) => p.team === winnerTeam) : ranked();
+-  const podium = rows.slice(0, 3).map((p) => ({ id: p.id, name: p.name, color: p.color, kills: p.kills, deaths: p.deaths, team: p.team }));
+-  const draw = isTdm ? !winnerTeam : (!podium.length || podium[0].kills === 0);       // FFA: nobody scored = "no winner"
++  const isZm = zm();                                                      // Phase 9A: PvE. Nobody "wins"; the podium lists the best 3 by points (no champion, draw = true)
++  const rows = isZm ? [...players.values()].sort((a, b) => (b.points | 0) - (a.points | 0)) : isTdm && winnerTeam ? ranked().filter((p) => p.team === winnerTeam) : ranked();
++  const podium = rows.slice(0, 3).map((p) => ({ id: p.id, name: p.name, color: p.color, kills: p.kills, deaths: p.deaths, team: p.team, ...(isZm ? { points: p.points | 0 } : {}) }));
++  const draw = isZm ? true : isTdm ? !winnerTeam : (!podium.length || podium[0].kills === 0);       // FFA: nobody scored = "no winner"
+   match.phase = 'ended';
+   match.intermissionEnds = now() + MATCH.intermissionMs;
+-  match.result = { n: match.n, reason, draw, winnerId: draw || !podium.length ? null : podium[0].id, podium, mode: match.mode, winnerTeam, teamScores: isTdm ? ts : null };
++  match.result = { n: match.n, reason, draw, winnerId: draw || !podium.length ? null : podium[0].id, podium, mode: match.mode, winnerTeam, teamScores: isTdm ? ts : null, ...(isZm ? { wave: match.wave } : {}) };
+   currentChampionId = match.result.winnerId;                              // Phase 6: new winner takes the crown; a draw (no winner) clears it
+   io.emit('roundEnd', roundInfo());
+   io.emit('scores', scoreboard());
+-  console.log(`# round ${match.n} over (${reason}) ${isTdm ? `TDM red ${ts.red} - ${ts.blue} blue, winner: ${winnerTeam || '-'}` : `winner: ${draw ? '-' : podium[0].name}`}`);
++  console.log(`# round ${match.n} over (${reason}) ${isZm ? `Zombies wave ${match.wave}` : isTdm ? `TDM red ${ts.red} - ${ts.blue} blue, winner: ${winnerTeam || '-'}` : `winner: ${draw ? '-' : podium[0].name}`}`);
+ }
+ 
+ function startRound() {
+@@ -386,7 +405,7 @@
+   match.mode = nextModeId();                                             // Phase 8: voted mode (read BEFORE the votes are cleared below)
+   if (switched) crates = makeCrates(nextId);                             // new arena = new crate list (ids/positions differ)
+   const modeChanged = match.mode !== lastMode;
+-  match.teamScore = { red: 0, blue: 0 };
++  match.teamScore = { red: 0, blue: 0 }; match.wave = 1;
+   match.n++; match.phase = 'live'; match.endsAt = now() + MATCH.roundMs; match.intermissionEnds = 0; match.result = null;
+   for (const l of [...loot.values()]) removeLoot(l);                     // clear old floor loot (each client gets lootGone)
+   projectiles.length = 0;                                                // in-flight grenades / rockets never carry over (clients drop theirs on roundStart)
+@@ -394,6 +413,7 @@
+   setupTeams();                                                          // Phase 8 (needs last round's kills for the snake draft: before the reset below)
+   for (const p of players.values()) {
+     p.kills = 0; p.ggTier = 0; p.deaths = 0; p.streak = 0; p.multi = 0; p.lastKillAt = 0; p.lastCombat = 0; p.mapVote = null; p.modeVote = null;
++    p.points = zm() ? ZOMBIES.startPoints : 0;                           // Phase 9A: everybody starts the round with the same points
+     resetLife(p);                                                        // starter loadout, full HP/shield, dead = false
+   }
+   if (!tdm()) {
+@@ -412,6 +432,7 @@
+   // arena when it is teleported onto the new map's spawn point.
+   io.emit('roundStart', { ...roundInfo(), crates: crateList() });
+   for (const p of players.values()) sendRespawn(p);
++  if (zm()) for (const p of players.values()) sendPoints(p);
+   io.emit('scores', scoreboard());
+   io.emit('teamScores', { ...match.teamScore });
+   console.log(`# round ${match.n} started on ${match.mapId}${switched ? ' (map changed)' : ''} mode ${match.mode}${modeChanged ? ' (mode changed)' : ''} (${players.size} players)`);
+@@ -447,6 +468,7 @@
+   victim.shield -= s;
+   victim.hp -= dmg - s;
+   const dealt = Math.max(0, before - Math.max(0, victim.hp) - victim.shield);
++  if (dmg > 0) victim.lastHurtAt = now();                              // Phase 9A: restarts the passive-regen delay
+   if (attacker && attacker !== victim && dealt > 0) {
+     victim.dmgLog.push({ id: attacker.id, name: attacker.name, dmg: dealt, t: now() });
+   }
+@@ -505,22 +527,23 @@
+   const st = victim.state;
+   st.y = surfaceHeight(st.x, st.z, st.y + 0.5, match.mapId);
+   st.vx = st.vy = st.vz = 0;
+-  if (!gg()) victim.weapons.forEach((w) => { if (w && !(w.id === 'pistol' && w.rarity === 'common')) dropAt(victim, w, DROP_TTL_MS); });
+-  if (victim.heal && !gg()) {
++  if (!gg() && !zm()) victim.weapons.forEach((w) => { if (w && !(w.id === 'pistol' && w.rarity === 'common')) dropAt(victim, w, DROP_TTL_MS); });
++  if (victim.heal && !gg() && !zm()) {
+     for (let i = 0; i < victim.heal.n; i++) dropItem(victim, { kind: 'item', type: victim.heal.type }, DROP_TTL_MS);
+     victim.heal = null;
+   }
+-  if (!gg()) for (let i = 0; i < (victim.grenades | 0); i++) dropItem(victim, { kind: 'item', type: 'grenade' }, DROP_TTL_MS);
++  if (!gg() && !zm()) for (let i = 0; i < (victim.grenades | 0); i++) dropItem(victim, { kind: 'item', type: 'grenade' }, DROP_TTL_MS);
+   victim.grenades = 0; io.to(victim.id).emit('grenades', { n: 0 });
+-  if (!gg() && Math.random() < 0.35) spawnLoot({ kind: 'item', type: Math.random() < 0.5 ? 'shield25' : 'medkit' }, st.x, st.y, st.z, DROP_TTL_MS, null);
+-  victim.weapons = [null, null, null];
++  if (!gg() && !zm() && Math.random() < 0.35) spawnLoot({ kind: 'item', type: Math.random() < 0.5 ? 'shield25' : 'medkit' }, st.x, st.y, st.z, DROP_TTL_MS, null);
++  victim.weapons = victim.weapons.map(() => null);
+   io.emit('kill', { killer: killer.id, victim: victim.id, kname: killer.name, vname: victim.name, w: weaponId, head, assist, assists, kteam: killer.team, vteam: victim.team });
+-  io.to(victim.id).emit('died', { by: killer.id, byName: killer.name, w: weaponId, respawnIn: RESPAWN_MS, x: st.x, y: st.y, z: st.z });
++  io.to(victim.id).emit('died', { by: killer.id, byName: killer.name, w: weaponId, respawnIn: zm() ? 0 : RESPAWN_MS, x: st.x, y: st.y, z: st.z });
+   io.emit('scores', scoreboard());
+   if (tdm()) io.emit('teamScores', { ...match.teamScore });
+   if (killer !== victim) {
+     const tier = streakTier(killer);
+     if (tier) io.emit('streak', { id: killer.id, name: killer.name, tier, label: STREAK_LABELS[tier], streak: killer.streak, multi: killer.multi });
++    if (zm()) return;                                                                            // Zombies: rounds end only when the whole team is down
+     if (tdm() ? TEAM_IDS.some((t) => match.teamScore[t] >= MATCH.tdmKillLimit) : gg() ? killer.ggTier >= GUNGAME_LADDER.length : killer.kills >= MATCH.killLimit) endRound('kills');
+   }
+ }
+@@ -674,7 +697,7 @@
+   const t = now();
+   for (const q of [...players.values()]) {
+     if (q.dead) continue;
+-    if (q.id !== pr.ownerId && tdm() && pr.team && q.team === pr.team) continue;
++    if (q.id !== pr.ownerId && (zm() || (tdm() && pr.team && q.team === pr.team))) continue;       // Zombies: no player-vs-player splash either
+     const s = q.state, cy = s.y + (s.crouch ? 0.6 : 0.95);
+     const dx = s.x - x, dy = cy - y, dz = s.z - z, dist = Math.hypot(dx, dy, dz);
+     if (dist >= pr.radius) continue;
+@@ -697,7 +720,7 @@
+   const len = pr.speed * dt, dir = [pr.vx / pr.speed, pr.vy / pr.speed, pr.vz / pr.speed];
+   const targets = [];
+   for (const q of players.values()) {
+-    if (q.dead || q.id === pr.ownerId || (tdm() && pr.team && q.team === pr.team)) continue;
++    if (q.dead || q.id === pr.ownerId || zm() || (tdm() && pr.team && q.team === pr.team)) continue;
+     targets.push({ id: q.id, x: q.state.x, y: q.state.y, z: q.state.z, crouch: q.state.crouch });
+   }
+   const hit = traceShot([pr.x, pr.y, pr.z], dir, len, targets, match.mapId);
+@@ -762,6 +785,7 @@
+     const p = {
+       id: socket.id, name, color, epoch: 0, lastT: now(), history: [],
+       kills: 0, deaths: 0, streak: 0, multi: 0, lastKillAt: 0, ping: 0, lastCombat: 0, respawnAt: 0, mapVote: null, modeVote: null, team: tdm() ? pickTeam() : null,
++      points: zm() ? ZOMBIES.startPoints : 0, lastHurtAt: 0, maxHp: MAX_HP, maxSlots: ZOMBIES.baseSlots, perks: new Set(),
+       state: { x: 0, y: 0, z: 0, vx: 0, vy: 0, vz: 0, yaw: 0, pitch: 0, crouch: false, grounded: true, ads: false },
+     };
+     resetLife(p);
+@@ -774,8 +798,10 @@
+       crates: crateList(),
+       loot: [...loot.values()].map(lootInfo),
+       round: roundInfo(), champion: currentChampionId, mapId: match.mapId,
++      ...(zm() ? { points: p.points, maxHp: p.maxHp, maxSlots: p.maxSlots } : {}),
+     });
+     socket.broadcast.emit('playerJoined', publicInfo(p));
++    if (zm()) sendPoints(p);                                              // Phase 9A: everybody (incl. the joiner, after init) learns the new player's points
+     io.emit('scores', scoreboard());
+     if (tdm()) io.emit('teamScores', { ...match.teamScore });
+     console.log(`+ ${name} joined (${players.size} online)`);
+@@ -899,7 +925,7 @@
+   socket.on('switch', (d) => {
+     const p = players.get(socket.id);
+     const slot = d && d.slot | 0;
+-    if (!p || p.dead || slot < 0 || slot > 2 || slot === p.slot || !p.weapons[slot]) return;
++    if (!p || p.dead || slot < 0 || slot >= p.weapons.length || slot === p.slot || !p.weapons[slot]) return;     // Phase 9A: 2 slots in Zombies
+     cancelBurst(p);
+     p.slot = slot; p.reloadEnd = 0; p.burst = 0; p.revFrom = now();
+     const st = getStats(p.weapons[slot].id, p.weapons[slot].rarity);
+@@ -937,10 +963,16 @@
+ setInterval(() => {
+   const t = now();
+   for (const p of players.values()) {
+-    if (p.dead && t >= p.respawnAt) {
++    if (p.dead && !zm() && t >= p.respawnAt) {                            // Zombies: no respawns, a downed player waits for the next round
+       resetLife(p);
+       respawnPlayer(p, safeSpawn(p));
+     }
++    // Phase 9A: passive healing. After regenDelayMs without damage HP climbs regenRate per second (20 Hz steps); `vitals` goes out whenever the integer HP changes.
++    if (zm() && !p.dead && p.hp < p.maxHp && t - p.lastHurtAt >= ZOMBIES.regenDelayMs) {
++      const before = Math.floor(p.hp);
++      p.hp = Math.min(p.maxHp, p.hp + ZOMBIES.regenRate / TICK_RATE);
++      if (Math.floor(p.hp) !== before) io.to(p.id).emit('vitals', { hp: Math.floor(p.hp), shield: p.shield });
++    }
+     if (p.reloadEnd && t >= p.reloadEnd) {
+       const W = p.weapons[p.reloadSlot];
+       if (!W) { p.reloadEnd = 0; continue; }
+@@ -953,7 +985,8 @@
+   }
+   // Round clock. An empty server holds the clock so the first player to join always gets a full round.
+   if (isLive()) {
+-    if (!players.size) match.endsAt = t + MATCH.roundMs;
++    if (!players.size) match.endsAt = t + MATCH.roundMs;                  // empty server: the clock (and a Zombies round) is paused
++    else if (zm()) { if ([...players.values()].every((p) => p.dead)) endRound('wiped'); }     // Zombies: no clock, no kill limit; the round ends when the whole team is down
+     else if (t >= match.endsAt) endRound('time');
+   } else if (t >= match.intermissionEnds) startRound();
+   lootTick(t);
+@@ -971,4 +1004,8 @@
+   io.volatile.emit('snapshot', { players: list, champion: currentChampionId });
+ }, 1000 / TICK_RATE);
+ 
++// Test hook (tests/zombies-core.test.mjs): Phase 9A has no zombies yet, so nothing in the game can hurt / down a player or award points. With BF_TEST=1 the
++// suite reaches the real server state + functions through this handle (never set in production; no network surface).
++if (process.env.BF_TEST === '1') globalThis.__bfTest = { players, match, applyDamage, eliminate, addPoints, sendPoints, applyPerks, resetLife };
++
+ server.listen(PORT, () => console.log(`Blockfire running → http://localhost:${PORT}`));
+diff -ruN '--exclude=node_modules' '--exclude=.git' orig/shared/weapons.js /home/claude/repo/shared/weapons.js
+--- a/shared/weapons.js	2026-12-14 09:46:56.413071317 +0000
++++ b/shared/weapons.js	2026-12-14 09:38:53.024481523 +0000
+@@ -269,16 +269,18 @@
+ };
+ // Phase 8: game modes + teams. Mode is per round (voted on the podium, like the map). Team colours are the fixed Red / Blue tints the
+ // client paints on characters + nameplates in TDM; `team` on shared/map.js spawns uses these ids.
+-export const MODES = { ffa: { id: 'ffa', name: 'Free For All' }, tdm: { id: 'tdm', name: 'Team Deathmatch' }, gungame: { id: 'gungame', name: 'Gun Game' } };
++export const MODES = { ffa: { id: 'ffa', name: 'Free For All' }, tdm: { id: 'tdm', name: 'Team Deathmatch' }, gungame: { id: 'gungame', name: 'Gun Game' }, zombies: { id: 'zombies', name: 'Zombies' } };
+ export const MODE_ORDER = Object.keys(MODES);
+ export const MODE_LIST = MODE_ORDER.map((id) => ({ id, name: MODES[id].name }));
++// Phase 9A: Zombies PvE. Points economy + passive healing + inventory size (no shields, no PvP damage, no crates / drops in this mode).
++export const ZOMBIES = { startPoints: 500, hitPoints: 10, killPoints: 60, headKillPoints: 100, regenDelayMs: 4000, regenRate: 25, baseSlots: 2, muleKickSlots: 3 };
+ export const DEFAULT_MODE = 'ffa';
+ export const isModeId = (id) => typeof id === 'string' && Object.prototype.hasOwnProperty.call(MODES, id);
+ export const TEAMS = { red: { id: 'red', name: 'Red', color: '#b5533c' }, blue: { id: 'blue', name: 'Blue', color: '#3c6eb5' } };
+ export const TEAM_IDS = Object.keys(TEAMS);
+ // Gun Game: one kill advances you one rung; clearing the last rung wins the round. Heavy/strong -> weak, ends on the pistol.
+ export const GUNGAME_LADDER = ['lmg', 'heavy_ar', 'ar', 'burst_ar', 'drum_gun', 'smg', 'auto_shotgun', 'shotgun', 'double_barrel', 'dmr', 'sniper', 'revolver', 'railgun', 'shock_cannon', 'flintlock', 'pistol'];
+-export const modeKillLimit = (mode) => (mode === 'tdm' ? MATCH.tdmKillLimit : mode === 'gungame' ? GUNGAME_LADDER.length : MATCH.killLimit);
++export const modeKillLimit = (mode) => (mode === 'tdm' ? MATCH.tdmKillLimit : mode === 'gungame' ? GUNGAME_LADDER.length : mode === 'zombies' ? 0 : MATCH.killLimit);   // Zombies has no kill limit (0)
+ // Kill-streak announcer tiers (server decides, client styles by `tier`).
+ export const STREAK_LABELS = { double: 'Double Kill', triple: 'Triple Kill', rampage: 'Rampage', unstoppable: 'Unstoppable' };
+ 
+diff -ruN '--exclude=node_modules' '--exclude=.git' orig/tests/run-all.mjs /home/claude/repo/tests/run-all.mjs
+--- a/tests/run-all.mjs	2026-12-14 09:46:56.413822679 +0000
++++ b/tests/run-all.mjs	2026-12-14 09:44:38.834472689 +0000
+@@ -9,6 +9,7 @@
+ //  7. world         : Phase 7 public/js/world.js map rebuild against a tracking three stub (disposal, in-place colliders, no leaks, no extra lights)
+ //  8. tdm-server    : Phase 8 Team Deathmatch on the real server (team balance, friendly fire, win condition, spawns, mode vote, rebalance)
+ //  9. tdm-hud       : Phase 8 TDM HUD in a vm with a fake DOM (team score strip, scoreboard grouping, podium, mode vote, team-tint wiring)
++// 10. zombies-core  : Phase 9A Zombies foundation on the real server (mode selection, 2-slot loadout, no PvP damage, passive regen, points broadcast, team-wipe round end) + Zombies HUD / first-person camera wiring
+ import fs from 'fs'; import os from 'os'; import path from 'path'; import { spawnSync } from 'child_process'; import { fileURLToPath } from 'url';
+ const root = path.join(path.dirname(fileURLToPath(import.meta.url)), '..'), T = path.join(root, 'tests');
+ let bad = 0;
+@@ -58,4 +59,8 @@
+ run('tdm-server', d, 'test.mjs');
+ // 9 (reads main.js directly, like suite 2)
+ run('tdm-hud', root, path.join(T, 'tdm-hud.test.mjs'));
++// 10 (real server like suite 8, plus public/ so the test can read main.js + index.html for the HUD vm and the first-person wiring checks)
++d = sandbox(['express', 'socket.io'], [['server', 'server'], ['shared', 'shared'], ['public', 'public']]);
++fs.cpSync(path.join(T, 'zombies-core.test.mjs'), path.join(d, 'test.mjs'));
++run('zombies-core', d, 'test.mjs');
+ console.log(bad ? `\n${bad} suite(s) FAILED` : '\nALL SUITES PASSED'); process.exit(bad ? 1 : 0);
+diff -ruN '--exclude=node_modules' '--exclude=.git' orig/tests/tdm-server.test.mjs /home/claude/repo/tests/tdm-server.test.mjs
+--- a/tests/tdm-server.test.mjs	2026-12-14 09:46:56.414256206 +0000
++++ b/tests/tdm-server.test.mjs	2026-12-14 09:41:16.599290013 +0000
+@@ -16,7 +16,7 @@
+ 
+ // ---------- static data ----------
+ ok(TEAMS.red.color === '#b5533c' && TEAMS.blue.color === '#3c6eb5' && TEAM_IDS.join() === 'red,blue', 'team colours are Red #b5533c / Blue #3c6eb5');
+-ok(MODE_LIST.map((m) => m.id).join() === 'ffa,tdm,gungame' && MODES.tdm.name === 'Team Deathmatch' && MATCH.tdmKillLimit === 30 && modeKillLimit('tdm') === 30 && modeKillLimit('ffa') === 15, 'modes ffa + tdm + gungame, TDM kill limit 30 (FFA 15)');
++ok(MODE_LIST.map((m) => m.id).join() === 'ffa,tdm,gungame,zombies' && MODES.tdm.name === 'Team Deathmatch' && MATCH.tdmKillLimit === 30 && modeKillLimit('tdm') === 30 && modeKillLimit('ffa') === 15, 'modes ffa + tdm + gungame + zombies, TDM kill limit 30 (FFA 15)');
+ ok(MAPS.symmetry.symmetric && MAPS.symmetry.spawns.filter((s) => s.team === 'red').length === 7 && MAPS.symmetry.spawns.filter((s) => s.team === 'blue').length === 7 &&
+   MAPS.symmetry.spawns.filter((s) => s.team === 'red').every((s) => s.z < 0) && MAPS.symmetry.spawns.filter((s) => s.team === 'blue').every((s) => s.z > 0), 'symmetry: 7 red spawns (z<0) + 7 blue spawns (z>0)');
+ ok(!MAPS.compound.symmetric && MAPS.compound.spawns.every((s) => !s.team), 'compound: not symmetric, spawns carry no team (fallback = farthest from enemies)');
+@@ -44,7 +44,7 @@
+ for (const n of ['A', 'B', 'C', 'D']) await join(n);
+ await sleep(60);
+ const initD = ev(S.D, 'init')[0];
+-ok(initD.round.mode === 'tdm' && initD.round.modeName === 'Team Deathmatch' && initD.round.modes.length === 3 && initD.round.killLimit === 30 && initD.round.timeLimit === 300000, 'init.round carries mode tdm, mode list and the TDM kill limit (30)');
++ok(initD.round.mode === 'tdm' && initD.round.modeName === 'Team Deathmatch' && initD.round.modes.length === 4 && initD.round.killLimit === 30 && initD.round.timeLimit === 300000, 'init.round carries mode tdm, mode list and the TDM kill limit (30)');
+ ok(initD.round.teamScores.red === 0 && initD.round.teamScores.blue === 0, 'init.round.teamScores starts 0-0');
+ ok(initD.players.length === 4 && initD.players.every((p) => p.team === 'red' || p.team === 'blue'), 'init.players[] each carry team red|blue');
+ ok(teamOf('A') !== teamOf('B'), 'the 2nd joiner always lands on the other team than the 1st: ' + teamOf('A') + ' / ' + teamOf('B'));
+diff -ruN '--exclude=node_modules' '--exclude=.git' orig/tests/zombies-core.test.mjs /home/claude/repo/tests/zombies-core.test.mjs
+--- a/tests/zombies-core.test.mjs	1970-01-01 00:00:00.000000000 +0000
++++ b/tests/zombies-core.test.mjs	2026-12-14 09:44:38.834047971 +0000
+@@ -0,0 +1,332 @@
++// Phase 9A: Zombies PvE foundation on the real server/index.js (stub express/socket.io, fake clock, fake clients) + the Zombies HUD in a vm.
++//  1. shared constants + mode registry      2. mode selection (BF_MODE=zombies): init.round, no clock / kill limit, no crates
++//  3. loadout: 2 slots, pistol, no shield / heal / grenades, Mule Kick = 3 slots, no drops
++//  4. no PvP damage (bullets pass through, no hit / hurt / knockback)     5. passive HP regen (delay, rate, vitals on integer change, maxHp, reset on damage)
++//  6. points broadcast (join, change, roundStart, scoreboard)             7. no 5-min timer
++//  8. team wipe ends the round ('wiped'), no respawn while the round runs, mode vote + next round, PvP / crates / loadout come back in FFA
++//  9. empty server pauses the round       10. client HUD (Wave 1, no shield bar / countdown, $points) + first-person camera wiring (source checks)
++// The game has no zombies yet, so damage / downing / points are driven through the BF_TEST hook (globalThis.__bfTest) of the real server.
++import fs from 'fs'; import vm from 'vm';
++const realNow = Date.now.bind(Date); let off = 0; Date.now = () => realNow() + off;   // fake clock
++process.env.PORT = '0'; process.env.BF_MODE = 'zombies'; process.env.BF_TEST = '1';
++await import('./server/index.js');
++const io = globalThis.__io, T = globalThis.__bfTest;
++const { MAPS } = await import('./shared/map.js');
++const { MATCH, MODES, MODE_ORDER, MODE_LIST, ZOMBIES, modeKillLimit, isModeId, DEFAULT_MODE } = await import('./shared/weapons.js');
++const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
++const adv = async (ms) => { off += ms; await sleep(90); };
++let fails = 0; const ok = (c, m) => { console.log((c ? 'PASS ' : 'FAIL ') + m); if (!c) fails++; };
++const ev = (s, name) => s.log.filter((l) => l[0] === name).map((l) => l[1]);
++
++const S = {}, epoch = {}, gone = new Set();
++const join = async (n) => { S[n] = io.connect('id' + n); S[n].send('join', { name: n }); epoch[n] = 0; await sleep(40); };
++const track = () => { for (const n of Object.keys(S)) for (const l of S[n].log) if ((l[0] === 'respawn' || l[0] === 'correct') && l[1].epoch > epoch[n]) epoch[n] = l[1].epoch; };
++const st = (n, x, z, y = 0) => { track(); S[n].send('state', { x, y, z, vx: 0, vy: 0, vz: 0, yaw: 0, pitch: 0, crouch: false, grounded: true, e: epoch[n] }); };
++const P = (n) => T.players.get('id' + n);
++const SHX = 50, SHZ = -5;                                                // open corridor of the compound map (x = 50, z in [-20, 0]); the shooter looks down -z
++const shoot = async (shooter, n = 4, gap = 150) => { for (let i = 0; i < n; i++) { S[shooter].send('fire', { o: [SHX, 1.55, SHZ], d: [0, 0, -1], seed: 7 + i, t: Date.now(), ads: false }); await adv(gap); } };
++const waitFor = async (cond, ms = 4000) => { const t0 = realNow(); while (!cond() && realNow() - t0 < ms) await sleep(25); return cond(); };
++
++// =====================================================================================================================
++// 1. Shared constants + mode registry
++// =====================================================================================================================
++ok(MODES.zombies && MODES.zombies.id === 'zombies' && MODES.zombies.name === 'Zombies', "MODES.zombies = { id: 'zombies', name: 'Zombies' }");
++ok(MODE_ORDER.includes('zombies') && MODE_LIST.some((m) => m.id === 'zombies' && m.name === 'Zombies') && isModeId('zombies'), 'zombies is in MODE_ORDER, MODE_LIST and isModeId (joins the mode vote automatically)');
++ok(DEFAULT_MODE === 'ffa', 'the default mode is still FFA');
++ok(JSON.stringify(ZOMBIES) === JSON.stringify({ startPoints: 500, hitPoints: 10, killPoints: 60, headKillPoints: 100, regenDelayMs: 4000, regenRate: 25, baseSlots: 2, muleKickSlots: 3 }), 'ZOMBIES constants match the spec');
++ok(modeKillLimit('zombies') === 0 && modeKillLimit('ffa') === 15 && modeKillLimit('tdm') === MATCH.tdmKillLimit, 'Zombies has no kill limit (0); FFA / TDM limits unchanged');
++
++// =====================================================================================================================
++// 2. Mode selection + loadout (first round = zombies via BF_MODE)
++// =====================================================================================================================
++await join('A');
++const initA = ev(S.A, 'init')[0];
++ok(T.match.mode === 'zombies' && initA.round.mode === 'zombies' && initA.round.modeName === 'Zombies', 'BF_MODE=zombies: the first round is Zombies (init.round.mode / modeName)');
++ok(initA.round.killLimit === 0 && initA.round.timeLimit === 0 && initA.round.endsAt === 0, 'init.round: no kill limit, no time limit, no round clock (killLimit / timeLimit / endsAt = 0)');
++ok(initA.round.wave === 1 && initA.round.phase === 'live' && initA.round.modes.some((m) => m.id === 'zombies'), 'init.round: wave 1, live, the mode list offers Zombies');
++ok(initA.crates.length === 0 && initA.loot.length === 0, 'no crates and no loot are sent in Zombies');
++ok(initA.weapons.length === 2 && initA.weapons[0] && initA.weapons[0].id === 'pistol' && initA.weapons[0].rarity === 'common' && initA.weapons[1] === null, 'loadout: exactly 2 slots = [Common pistol, empty]');
++ok(initA.hp === 100 && initA.shield === 0 && (initA.grenades | 0) === 0, 'spawn with 100 HP, NO shield, no grenades');
++ok(initA.points === 500 && initA.maxHp === 100 && initA.maxSlots === 2, 'init carries points 500, maxHp 100, maxSlots 2');
++{
++  const pa = P('A');
++  ok(pa.points === 500 && pa.maxHp === 100 && pa.maxSlots === 2 && pa.perks instanceof Set && pa.perks.size === 0 && pa.heal === null && pa.grenades === 0 && pa.shield === 0 && pa.weapons.length === 2,
++    'player state: points 500, maxHp 100, maxSlots 2, empty perks Set, heal null, grenades 0, shield 0, 2 weapon slots');
++}
++ok(ev(S.A, 'points').some((p) => p.id === 'idA' && p.points === 500), 'points { id, points } is broadcast when a player joins');
++await join('B');
++ok(ev(S.A, 'points').some((p) => p.id === 'idB' && p.points === 500) && ev(S.B, 'points').some((p) => p.id === 'idB' && p.points === 500), "everybody (joiner included) gets the new player's points");
++ok(ev(S.B, 'init')[0].players.every((p) => p.points === 500) && ev(S.A, 'playerJoined')[0].points === 500, 'init.players[] and playerJoined carry points');
++
++// ---- Mule Kick: 3 slots, lost again on a life reset ----
++{
++  const pb = P('B');
++  pb.perks.add('mulekick'); T.applyPerks(pb);
++  ok(pb.maxSlots === ZOMBIES.muleKickSlots && pb.maxSlots === 3, 'Mule Kick perk -> maxSlots 3');
++  T.resetLife(pb);
++  ok(pb.maxSlots === 2 && pb.perks.size === 0 && pb.weapons.length === 2 && pb.weapons[0].id === 'pistol' && pb.weapons[1] === null && pb.shield === 0 && pb.heal === null && pb.grenades === 0,
++    'resetLife in Zombies: perks cleared, 2 slots, pistol, no shield / heal / grenades');
++  pb.perks.add('mulekick'); T.applyPerks(pb); T.resetLife(pb);                       // (perks never survive a reset: the next round starts clean)
++  ok(pb.maxSlots === 2, 'perks do not carry over a life reset');
++}
++
++// =====================================================================================================================
++// 3. No PvP damage: bullets pass straight through other players, no hit marker / hurt / knockback / kill
++// =====================================================================================================================
++await adv(3000);
++st('A', SHX, SHZ); st('B', SHX, -12);                                  // B stands right in A's line of fire (headshot height in any PvP mode)
++await adv(200);
++S.A.log.length = 0; S.B.log.length = 0;
++await shoot('A', 6);
++ok(ev(S.A, 'hit').length === 0, 'shooting another player never produces a `hit` marker (0 hits for 6 shots)');
++ok(ev(S.B, 'hurt').length === 0 && ev(S.B, 'knockback').length === 0 && ev(S.B, 'died').length === 0 && P('B').hp === 100 && P('B').dead === false, 'the target takes no damage, no knockback, does not die (HP stays 100)');
++ok(ev(S.A, 'kill').length === 0 && P('A').kills === 0, 'no kill is scored');
++const seen = ev(S.B, 'shot').filter((s) => s.id === 'idA');
++ok(seen.length >= 6 && seen.every((s) => s.ends.every((e) => e[3] !== 2)), 'the shots are still broadcast and no tracer ends on a player (bullets pass through)');
++
++// ---- no crates, no loot tick, no drops ----
++await adv(3000);
++const crate = MAPS.compound.lootCrates.find((c) => c.y === 0);
++st('A', crate.x, crate.z); await adv(300);
++S.A.send('interact', { k: 'crate', id: 0 });
++S.A.log.length = 0; await sleep(300);
++ok(ev(S.A, 'crateState').length === 0 && ev(S.B, 'crateState').length === 0, 'standing on a crate (walk-open) or pressing E on one opens nothing in Zombies');
++S.A.log.length = 0;
++S.A.send('adminCmd', { cmd: 'give smg rare' }); await sleep(60);
++const sp = ev(S.A, 'lootSpawn').at(-1);
++S.A.send('interact', { k: 'loot', id: sp.id }); await sleep(60);
++const inv1 = ev(S.A, 'inv').at(-1);
++ok(inv1 && inv1.weapons.length === 2 && inv1.weapons[1] && inv1.weapons[1].id === 'smg' && inv1.slot === 1, 'a picked-up weapon fills the 2nd (and last) slot');
++S.A.send('adminCmd', { cmd: 'give shotgun common' }); await sleep(60);
++S.A.send('interact', { k: 'loot', id: ev(S.A, 'lootSpawn').at(-1).id }); await sleep(60);
++const inv2 = ev(S.A, 'inv').at(-1);
++ok(inv2.weapons.length === 2 && inv2.weapons[1].id === 'shotgun', 'with both slots full a pickup swaps the held weapon (still 2 slots)');
++const invCount = ev(S.A, 'inv').length;
++S.A.send('dropWeapon'); await sleep(60);
++ok(ev(S.A, 'inv').length === invCount && P('A').weapons[1].id === 'shotgun', 'dropWeapon does nothing in Zombies');
++S.A.send('switch', { slot: 2 }); S.A.send('switch', { slot: 0 }); await sleep(60);
++ok(P('A').slot === 0, 'switching to a non-existent 3rd slot is refused; slot 1 -> 0 works');
++S.A.send('switch', { slot: 1 }); await sleep(30);
++T.resetLife(P('A')); T.sendPoints(P('A'));                              // back to the plain pistol loadout for the rest of the suite
++{
++  const spawnsBefore = ev(S.A, 'lootSpawn').length;
++  T.eliminate(P('B'), P('B'), null, false);                              // B downs itself (suicide path): the victim must not drop anything
++  await sleep(120);
++  ok(ev(S.A, 'lootSpawn').length === spawnsBefore, 'a downed player drops no weapons / items / grenades in Zombies');
++  T.resetLife(P('B')); P('B').respawnAt = 0;
++  S.A.log.length = 0; S.B.log.length = 0;
++}
++
++// =====================================================================================================================
++// 4. Passive healing: 4 s after the last damage, +25 HP/s (20 Hz steps), `vitals` whenever the integer HP changes, capped at maxHp
++// =====================================================================================================================
++{
++  const pb = P('B');
++  ok(pb.hp === 100 && pb.dead === false, 'B is back at full HP (alive) for the regen test');
++  T.applyDamage(pb, 40, P('A')); S.B.log.length = 0;
++  ok(pb.hp === 60 && pb.shield === 0, 'B takes 40 damage straight off HP (no shield): 60 HP');
++  await adv(2500);
++  ok(pb.hp === 60 && ev(S.B, 'vitals').length === 0, 'no regeneration during the 4 s delay (2.5 s after damage: still 60, no vitals)');
++  await adv(1900);                                                       // > 4 s since the damage
++  await sleep(500);
++  const v1 = ev(S.B, 'vitals');
++  ok(pb.hp > 60 && pb.hp < 100 && v1.length > 0, `after the delay HP climbs (hp ${pb.hp.toFixed(2)}, ${v1.length} vitals)`);
++  ok(v1.every((v) => Number.isInteger(v.hp) && v.shield === 0) && v1.every((v, i) => i === 0 || (v.hp > v1[i - 1].hp && v.hp - v1[i - 1].hp <= 2)), 'vitals carry integer HP, strictly increasing, at most +2 per 20 Hz tick (25 HP/s = 1.25 per tick)');
++  // damage during the regen restarts the delay
++  T.applyDamage(pb, 10, P('A')); const hpHit = pb.hp, nV = ev(S.B, 'vitals').length;
++  await sleep(400);
++  ok(pb.hp === hpHit && ev(S.B, 'vitals').length === nV, 'taking damage again restarts the 4 s delay (HP frozen, no vitals)');
++  await adv(4200);
++  ok(await waitFor(() => pb.hp === 100), `regeneration continues after the new delay and stops exactly at maxHp (hp ${pb.hp})`);
++  await sleep(150);
++  const vN = ev(S.B, 'vitals').length, last = ev(S.B, 'vitals').at(-1);
++  await sleep(300);
++  ok(last.hp === 100 && ev(S.B, 'vitals').length === vN && pb.hp === 100, 'the last vitals reports 100 and nothing more is sent at full HP');
++  // maxHp is the cap, not a hard-coded 100
++  pb.maxHp = 120; await sleep(60);
++  ok(await waitFor(() => pb.hp === 120) && ev(S.B, 'vitals').at(-1).hp === 120, 'a raised maxHp (120) is respected: HP regenerates up to 120 and no further');
++  await sleep(200); ok(pb.hp === 120, 'no overshoot above maxHp');
++  pb.maxHp = 100; pb.hp = 100;
++  // no regeneration while dead
++  T.applyDamage(pb, 30, P('A')); T.eliminate(P('A'), pb, 'pistol', false);
++  ok(pb.dead === true, 'B is down');
++  const hpDown = pb.hp; await adv(5000); await sleep(300);
++  ok(pb.hp === hpDown, 'a downed player does not regenerate');
++  // (B stays down here on purpose: the wipe section below uses it; A is still standing)
++}
++
++// =====================================================================================================================
++// 5. Points broadcast
++// =====================================================================================================================
++{
++  const pa = P('A'); S.A.log.length = 0; S.B.log.length = 0;
++  T.addPoints(pa, ZOMBIES.hitPoints);
++  ok(ev(S.A, 'points').at(-1)?.id === 'idA' && ev(S.A, 'points').at(-1).points === 510 && ev(S.B, 'points').at(-1)?.points === 510, 'addPoints(+10) broadcasts { id, points: 510 } to everybody');
++  T.addPoints(pa, ZOMBIES.killPoints); T.addPoints(pa, ZOMBIES.headKillPoints);
++  ok(pa.points === 670 && ev(S.B, 'points').at(-1).points === 670 && ev(S.B, 'points').length === 3, 'every point change is its own broadcast (510, 570, 670)');
++  T.addPoints(pa, -100000);
++  ok(pa.points === 0 && ev(S.A, 'points').at(-1).points === 0, 'points never go below 0');
++  T.addPoints(pa, 500);
++  await sleep(1150);
++  const rows = ev(S.B, 'scores').at(-1);
++  ok(rows && rows.find((r) => r.id === 'idA').points === 500 && rows.find((r) => r.id === 'idB').points === 500, 'the scoreboard rows carry points while in Zombies');
++}
++
++// =====================================================================================================================
++// 6. No round clock / kill limit; the round only ends when everybody is down
++// =====================================================================================================================
++{
++  const re0 = ev(S.A, 'roundEnd').length;
++  await adv(MATCH.roundMs + 20000);                                      // way past the 5 minute limit of the other modes
++  await sleep(150);
++  ok(ev(S.A, 'roundEnd').length === re0 && T.match.phase === 'live', 'a Zombies round does not end at the 5:00 time limit');
++  P('A').kills = 99; await sleep(150);
++  ok(T.match.phase === 'live', 'and there is no kill limit (99 kills does nothing)');
++  P('A').kills = 0;
++}
++
++// =====================================================================================================================
++// 7. Team wipe: B is already down, A still stands -> the round runs; A goes down -> the round ends ('wiped')
++// =====================================================================================================================
++{
++  const rs0 = ev(S.B, 'respawn').length;
++  await adv(4000);                                                       // > RESPAWN_MS (3 s): any other mode would have respawned B by now
++  ok(ev(S.B, 'respawn').length === rs0 && P('B').dead === true, 'a downed player is NOT respawned while the round runs (stays down)');
++  ok(T.match.phase === 'live' && ev(S.A, 'roundEnd').length === 0, 'one player still standing = the round continues');
++  T.addPoints(P('B'), 100);                                              // B 600 vs A 500 -> B first on the podium
++  S.A.log.length = 0; S.B.log.length = 0;
++  T.eliminate(P('A'), P('A'), null, false);                              // the last living player goes down
++  ok(await waitFor(() => ev(S.A, 'roundEnd').length > 0), 'all players dead -> roundEnd is emitted');
++  const info = ev(S.A, 'roundEnd')[0], r = info.result;
++  ok(T.match.phase === 'ended' && info.phase === 'ended' && r.reason === 'wiped' && r.mode === 'zombies', "round result: reason 'wiped', mode 'zombies'");
++  ok(r.draw === true && r.winnerId === null && info.champion === null, 'PvE: no winner, no champion');
++  ok(r.podium.length === 2 && r.podium[0].id === 'idB' && r.podium[0].points === 600 && r.podium[1].id === 'idA' && r.podium[1].points === 500, 'podium lists the players by points: ' + r.podium.map((p) => p.name + ' $' + p.points).join(', '));
++  ok(r.wave === 1 && info.wave === 1, 'the result carries the wave (1)');
++  ok(ev(S.A, 'died').length === 1 && ev(S.A, 'died')[0].respawnIn === 0, "the last player's `died` has respawnIn 0 (no respawn timer in Zombies)");
++  // mode vote works with zombies in the list, then FFA wins
++  S.A.send('voteMode', { id: 'zombies' }); S.B.send('voteMode', { id: 'ffa' }); S.A.send('voteMode', { id: 'ffa' }); await sleep(60);
++  ok(ev(S.A, 'myModeVote').at(-1) === 'ffa' && ev(S.A, 'mapVotes').at(-1).nextMode === 'ffa' && ev(S.A, 'mapVotes').at(-1).modeVotes.zombies === 0 && ev(S.A, 'mapVotes').at(-1).modeVotes.ffa === 2, 'the podium mode vote accepts zombies / ffa (votes counted, next mode = ffa)');
++  S.A.log.length = 0; S.B.log.length = 0;
++  await adv(MATCH.intermissionMs + 500);
++  await waitFor(() => ev(S.A, 'roundStart').length > 0);
++}
++
++// =====================================================================================================================
++// 8. Round 2 = FFA: everything Zombies switched off is back (3 slots, shield, crates, PvP damage); no points traffic
++// =====================================================================================================================
++{
++  const rs = ev(S.A, 'roundStart')[0], ra = ev(S.A, 'respawn').at(-1);
++  ok(rs && rs.mode === 'ffa' && rs.killLimit === MATCH.killLimit && rs.timeLimit === MATCH.roundMs && rs.endsAt > 0 && rs.wave === undefined, 'FFA round: kill limit 15, 5:00 clock, no wave');
++  ok(rs.crates.length > 0, 'FFA round: crates are back');
++  ok(ra.weapons.length === 3 && ra.shield === 50 && ra.hp === 100 && ra.points === undefined, 'FFA loadout: 3 slots, 50 shield, no points in the payload');
++  ok(ev(S.A, 'points').length === 0 && ev(S.B, 'points').length === 0, 'no `points` events outside Zombies');
++  T.addPoints(P('A'), 50); await sleep(60);
++  ok(ev(S.A, 'points').length === 0, 'addPoints is a no-op outside Zombies');
++  await sleep(1150);
++  ok(ev(S.A, 'scores').at(-1).every((r) => r.points === undefined), 'scoreboard rows have no points outside Zombies');
++  // PvP control: the very same shots now hurt
++  await adv(3000);
++  st('A', SHX, SHZ); st('B', SHX, -12); await adv(200);
++  S.A.log.length = 0; S.B.log.length = 0;
++  await shoot('A', 3);
++  ok(ev(S.A, 'hit').length === 3 && ev(S.B, 'hurt').length === 3 && P('B').hp + P('B').shield < 150, 'control: in FFA the same shots hit and hurt (friendly fire switch is Zombies-only)');
++  // end the FFA round (admin) and vote Zombies back in
++  S.A.send('adminCmd', { cmd: 'limpan' }); await sleep(80);
++  ok(T.match.phase === 'ended', 'FFA round ended (admin)');
++  S.A.send('voteMode', { id: 'zombies' }); S.B.send('voteMode', { id: 'zombies' }); await sleep(60);
++  S.A.log.length = 0; S.B.log.length = 0;
++  await adv(MATCH.intermissionMs + 500);
++  await waitFor(() => ev(S.A, 'roundStart').length > 0);
++}
++
++// =====================================================================================================================
++// 9. Round 3 = Zombies again: clean start (points 500, 2 slots, no shield), points re-broadcast on roundStart
++// =====================================================================================================================
++{
++  const rs = ev(S.A, 'roundStart')[0], ra = ev(S.A, 'respawn').at(-1), rb = ev(S.B, 'respawn').at(-1);
++  ok(rs && rs.mode === 'zombies' && rs.wave === 1 && rs.killLimit === 0 && rs.timeLimit === 0 && rs.endsAt === 0 && rs.crates.length === 0, 'roundStart (Zombies): wave 1, no limits, no clock, no crates');
++  ok(ra.weapons.length === 2 && ra.weapons[0].id === 'pistol' && ra.weapons[1] === null && ra.shield === 0 && ra.hp === 100 && ra.heal === null && ra.grenades === 0, 'round-start respawn: 2 slots [pistol, empty], 0 shield, 100 HP, no heal, no grenades');
++  ok(ra.points === 500 && rb.points === 500 && ra.maxHp === 100 && ra.maxSlots === 2, 'respawn payload carries points 500 / maxHp / maxSlots');
++  const pts = ev(S.A, 'points');
++  ok(pts.some((p) => p.id === 'idA' && p.points === 500) && pts.some((p) => p.id === 'idB' && p.points === 500), 'points are re-broadcast for every player on roundStart (reset to 500 from 600 / 500)');
++  ok(P('A').dead === false && P('B').dead === false && P('A').points === 500 && P('B').points === 500 && P('B').perks.size === 0, 'everybody is alive again with 500 points and no perks');
++}
++
++// =====================================================================================================================
++// 10. Empty server pauses the round
++// =====================================================================================================================
++{
++  const n = T.match.n;
++  io.disconnect('idA'); io.disconnect('idB'); gone.add('A'); gone.add('B');
++  await sleep(80);
++  await adv(MATCH.roundMs * 2);
++  ok(T.match.phase === 'live' && T.match.n === n && T.players.size === 0, 'with nobody connected the round neither ends nor wipes ("!players.size pauses")');
++  await join('C');
++  const iC = ev(S.C, 'init')[0];
++  ok(iC.round.phase === 'live' && iC.round.n === n && iC.round.mode === 'zombies' && iC.points === 500, 'the first player back joins the same live Zombies round with 500 points');
++}
++
++// =====================================================================================================================
++// 11. Client: HUD in a vm (real Phase 4 HUD block + helper region of main.js) + first-person camera wiring (source checks)
++// =====================================================================================================================
++const src = fs.readFileSync('./public/js/main.js', 'utf8'), html = fs.readFileSync('./public/index.html', 'utf8');
++{
++  const a = src.indexOf('// ---------- Phase 4 HUD'), b = src.indexOf('// ---------- Main loop');
++  const th1 = src.indexOf('// ---- Phase 8 team helpers'), th2 = src.indexOf('// ---- end Phase 8 team helpers');
++  class El { constructor(tag) { this.tag = tag; this.children = []; this.style = {}; this._t = ''; this.className = ''; this.classList = { s: new Set(), toggle: (c, f) => (f ? this.classList.s.add(c) : this.classList.s.delete(c)), add: (c) => this.classList.s.add(c), remove: (c) => this.classList.s.delete(c) }; this.clientWidth = 440; this.clientHeight = 36; this.width = 0; this.height = 0; this.calls = []; }
++    set textContent(v) { this._t = String(v); this.children = []; } get textContent() { return this._t + this.children.map((c) => c.textContent).join(''); }
++    append(...n) { for (const x of n) { if (typeof x === 'string') { const e = new El('#t'); e._t = x; this.children.push(e); } else { x.parent = this; this.children.push(x); } } }
++    appendChild(c) { c.parent = this; this.children.push(c); return c; } remove() { } get firstChild() { return this.children[0]; }
++    getContext() { const calls = this.calls; return new Proxy({}, { get: (t, k) => (k === 'measureText' ? () => ({ width: 10 }) : (typeof k === 'string' && /^(fill|stroke|move|line|begin|close|clear|set)/.test(k) ? (...x) => calls.push([k, ...x]) : t[k])), set: (t, k, v) => { t[k] = v; return true; } }); } }
++  const els = {}; const $ = (id) => (els[id] ||= new El(id));
++  const { TEAMS } = await import('./shared/weapons.js');
++  const ctx = { TEAMS, $, document: { createElement: (t) => new El(t) }, devicePixelRatio: 2, addEventListener() { }, Math, String, Set, Map, Array, Object, console, setTimeout: () => 0, performance: { now: () => 1000 }, SFX: { rare() { }, streak() { }, scope() { } } };
++  vm.createContext(ctx);
++  vm.runInContext(`
++let scores = [], myId = 'me', yaw = 0, dead = false, scopeK = 0, scopeShown = false, mouseHeld = false;
++const MATCH = { roundMs: 300000, killLimit: 15 };
++let round = { n: 1, phase: 'live', endsAt: 0, intermissionEnds: 0, timeLimit: 300000, killLimit: 15, result: null };
++const roundLive = () => round.phase === 'live';
++${src.slice(th1, th2)}
++let srv = 1000000; const serverNow = () => srv;
++const me = { x: 0, y: 0, z: 0 }; const loot = { crates: new Map() };
++let toastMsg = ''; const toast = (m) => { toastMsg = m; };
++const socket = { on() { }, emit() { } };
++${src.slice(a, b)}
++`, ctx);
++  const run = (c) => vm.runInContext(c, ctx);
++  run("applyRound({ n: 1, phase: 'live', mode: 'ffa', modeName: 'Free For All', endsAt: srv + 272500, intermissionEnds: 0, timeLimit: 300000, killLimit: 15, mapName: 'Compound', result: null })");
++  run('lastSec = -1; updateRoundHud()');
++  ok($('rnum').textContent === 'Round 1' && $('rtime').style.display === '' && $('rtime').textContent === '4:33', 'control: FFA still shows "Round 1" and the mm:ss countdown');
++  run("applyRound({ n: 3, phase: 'live', mode: 'zombies', modeName: 'Zombies', wave: 1, endsAt: 0, intermissionEnds: 0, timeLimit: 0, killLimit: 0, mapName: 'Compound', result: null })");
++  ok($('rnum').textContent === 'Wave 1', 'Zombies: #rnum shows "Wave 1": ' + $('rnum').textContent);
++  ok($('rtime').style.display === 'none', 'Zombies: the #rtime countdown is hidden');
++  const t0 = $('rtime').textContent; run('lastSec = -1; updateRoundHud()');
++  ok($('rtime').textContent === t0, 'Zombies: updateRoundHud does not write a countdown');
++  ok($('rmap').textContent === 'Compound · Zombies', '#rmap: map · Zombies (' + $('rmap').textContent + ')');
++  run("pointsById.set('me', 500); updateLeader()");
++  ok($('rlead').textContent === '$500' && $('rlead').classList.s.has('pts'), 'Zombies: #rlead shows the player points "$500"');
++  ok($('rteams').style.display === 'none', 'Zombies: no team strip');
++  run("pointsById.set('me', 1260); pointsById.set('x', 40); updateLeader()");
++  ok($('rlead').textContent === '$1260', 'only MY points are shown (others: ' + $('rlead').textContent + ')');
++  ok(run('isZm()') === true && run('myPoints()') === 1260, 'isZm() / myPoints()');
++  run("applyRound({ n: 3, phase: 'ended', mode: 'zombies', modeName: 'Zombies', wave: 1, intermissionEnds: srv + 6000, killLimit: 0, maps: [], result: { n: 3, reason: 'wiped', draw: true, winnerId: null, mode: 'zombies', wave: 1, podium: [{ id: 'me', name: 'Me', kills: 0, deaths: 1, points: 1260 }, { id: 'x', name: 'Ex', kills: 0, deaths: 1, points: 40 }] } })");
++  ok($('roundend').style.display === 'grid' && $('rwinner').textContent.includes('Wave 1') && $('rchamp').style.display === 'none', 'Zombies round-end card: "Wave 1 - team down", no champion badge: ' + $('rwinner').textContent);
++  ok($('podium').children.length === 2 && $('podium').children.some((c) => c.children[1].textContent === '$1260') && !$('podium').children.some((c) => c.textContent.includes('CHAMPION')), 'Zombies podium shows points ($1260), no CHAMPION');
++  run("applyRound({ n: 4, phase: 'live', mode: 'ffa', modeName: 'Free For All', endsAt: srv + 300000, intermissionEnds: 0, timeLimit: 300000, killLimit: 15, result: null }); scores = []; updateLeader()");
++  ok($('rnum').textContent === 'Round 4' && $('rtime').style.display === '' && !$('rlead').classList.s.has('pts') && $('rlead').textContent === 'First to 15 kills', 'back to FFA: Round N, countdown + kill leader line return');
++}
++ok(/const isZm = \(\) => round\.mode === 'zombies';/.test(src), "main.js: const isZm = () => round.mode === 'zombies'");
++ok(/id="shwrap"[^>]*><div id="shbar">/.test(html) && /\$\('shwrap'\)\.style\.display = zmHud \? 'none'/.test(src), 'index.html + updateHud: the #shbar parent .bar (#shwrap) is hidden in Zombies');
++{
++  const cam = src.slice(src.indexOf('function updateCamera('), src.indexOf('function updateDeathCam'));
++  ok(/const fp = isZm\(\) && !dead;/.test(cam) && /if \(fp\) \{ sh = 0; cd = 0\.03; myChar\.group\.visible = false; \}/.test(cam), 'updateCamera: Zombies + alive => sh = 0, cd = 0.03, body hidden (first person)');
++  ok(/_dir\.y \+= fp \? 0 :/.test(cam), 'updateCamera: no over-the-shoulder lift in first person');
++  ok(/const vm = \{ root: new THREE\.Group\(\)/.test(src) && /camera\.add\(vm\.root\); scene\.add\(camera\);/.test(src) && /new WeaponRig\(w\.id, fx\)/.test(src), 'first-person viewmodel: camera-local WeaponRig rig attached to the camera (camera is in the scene)');
++  ok(/vmMuzzle\(_m\); else myChar\.muzzleWorld\(_m\)/.test(src) && /hookViewmodel\(myChar\)/.test(src), 'tryFire uses the viewmodel muzzle in first person; weapon events are mirrored onto the viewmodel');
++  ok(/for \(let i = 1; i <= inv\.length; i\+\+\)/.test(src) && /if \(isZm\(\)\) return;/.test(src), 'hotbar / weapon cycling follow inv.length (2 slots, 3 with Mule Kick); no heal slot in Zombies');
++}
++ok(!/PointLight|SpotLight|DirectionalLight|AmbientLight|HemisphereLight|AdditiveBlending/.test(src), 'Phase 3-5 invariant: no Three.js lights and no additive blending in main.js');
++
++console.log(fails ? `\n${fails} ZOMBIES TEST(S) FAILED` : '\nALL ZOMBIES CORE TESTS PASSED');
++process.exit(fails ? 1 : 0);

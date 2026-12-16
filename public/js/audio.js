@@ -47,6 +47,12 @@ export const SFX = {
     else if (id === 'shock_cannon') { tone(0.6 * vol, 500, 70, 0.3, 'sawtooth'); tone(0.3 * vol, 1800, 300, 0.14, 'square'); noise(0.7 * vol, 0.2, 300, 0.7, 'lowpass', 0.4); tone(0.5 * vol, 160, 24, 0.4, 'sine'); }   // descending energy whump
     else if (id === 'minigun') { noise(0.7 * vol, 0.06, 1500, 0.6); tone(0.55 * vol, 95, 40, 0.05, 'sawtooth'); tone(0.25 * vol, 60, 32, 0.06, 'square'); }   // short thud: fires ~22x/s so it reads as a continuous roar
     else if (id === 'rpg') { noise(1.0 * vol, 0.5, 700, 0.4, 'lowpass', 0.6); noise(0.6 * vol, 0.4, 2600, 0.5, 'highpass', 0.5); tone(0.9 * vol, 120, 30, 0.35, 'sawtooth'); tone(0.7 * vol, 70, 24, 0.5, 'triangle'); }   // back-blast whoomp + rocket hiss
+    else if (id === 'raygun') { tone(0.55 * vol, 1800, 220, 0.22, 'sawtooth'); tone(0.35 * vol, 700, 1500, 0.12, 'square'); noise(0.35 * vol, 0.1, 4200, 1.2, 'highpass'); tone(0.45 * vol, 120, 40, 0.2, 'sine'); }   // retro "pew": falling zap + sub thump
+    else if (id === 'wunderwaffe') { noise(0.9 * vol, 0.35, 5200, 0.8, 'highpass', 0.5); tone(0.7 * vol, 3000, 120, 0.3, 'sawtooth'); tone(0.5 * vol, 60, 24, 0.45, 'sine'); tone(0.3 * vol, 220, 880, 0.18, 'square'); }   // lightning crackle + thunder
+    else if (id === 'thompson') { noise(0.65 * vol, 0.09, 1800, 0.7); tone(0.5 * vol, 150, 48, 0.09, 'sawtooth'); tone(0.2 * vol, 300, 110, 0.05, 'square'); }   // chunky chatter
+    else if (id === 'galil') { noise(0.8 * vol, 0.11, 1900, 0.65); tone(0.6 * vol, 150, 46, 0.1, 'sawtooth'); noise(0.25 * vol, 0.04, 4800, 1.1, 'highpass'); }   // sharp battle-rifle crack
+    else if (id === 'ppsh') { noise(0.5 * vol, 0.05, 2400, 0.8); tone(0.35 * vol, 210, 70, 0.05, 'square'); }   // very short, fast tick (fires ~20x/s)
+    else if (id === 'hk21') { noise(0.85 * vol, 0.14, 1300, 0.6); tone(0.75 * vol, 105, 38, 0.14, 'sawtooth'); tone(0.4 * vol, 62, 30, 0.17, 'triangle'); noise(0.3 * vol, 0.05, 3400, 1.0, 'highpass'); }   // heavier belt-fed chug
     else { noise(1.0 * vol, 0.32, 900, 0.5, 'lowpass', 0.5); tone(0.9 * vol, 110, 30, 0.28, 'triangle'); }
   },
   // Frag grenade: spoon ping + a dull whoosh.
@@ -61,6 +67,20 @@ export const SFX = {
   crate() { noise(0.5, 0.25, 900, 2); tone(0.25, 300, 900, 0.3, 'triangle'); setTimeout(() => tone(0.2, 700, 1400, 0.25, 'sine'), 120); },
   pickup() { tone(0.25, 520, 780, 0.09, 'square'); setTimeout(() => tone(0.22, 780, 1040, 0.12, 'square'), 80); },
   drop() { noise(0.3, 0.08, 1200, 2); },
+  // Purchase: mechanical clunk, then a two-note register "cha-ching". vol 0..1 (distance attenuation done by caller).
+  buy(vol = 1) {
+    noise(0.6 * vol, 0.12, 500, 1.2, 'lowpass'); tone(0.5 * vol, 140, 55, 0.14, 'square');
+    setTimeout(() => { noise(0.25 * vol, 0.05, 4200, 3); tone(0.22 * vol, 1319, 1330, 0.12, 'triangle'); }, 110);
+    setTimeout(() => tone(0.24 * vol, 1760, 1775, 0.32, 'triangle'), 200);
+  },
+  // Pack-a-Punch: machine clunk + rising magenta chime (a bright major arpeggio with a shimmer on top). vol 0..1 (distance attenuation done by caller).
+  pap(vol = 1) {
+    noise(0.55 * vol, 0.16, 420, 1.2, 'lowpass'); tone(0.5 * vol, 110, 45, 0.2, 'square');
+    [523, 659, 784, 1047, 1319].forEach((f, i) => setTimeout(() => tone(0.2 * vol, f, f * 1.006, 0.3, 'triangle'), 160 + i * 90));
+    setTimeout(() => { tone(0.14 * vol, 2093, 2110, 0.5, 'sine'); noise(0.18 * vol, 0.2, 6000, 2, 'highpass'); }, 640);
+  },
+  // Wunderwaffe chain arc zap, played once per arc volley by the client (vol 0..1).
+  zap(vol = 1) { noise(0.5 * vol, 0.12, 5200, 1.0, 'highpass'); tone(0.3 * vol, 2400, 400, 0.12, 'sawtooth'); },
   draw(vol = 1) { noise(0.3 * vol, 0.06, 2000, 3); },
   hit(head) { tone(head ? 0.45 : 0.3, head ? 1500 : 1000, head ? 1100 : 800, 0.07, 'square'); },
   kill() { tone(0.4, 700, 1400, 0.12, 'square'); setTimeout(() => tone(0.4, 1000, 1800, 0.15, 'square'), 90); },

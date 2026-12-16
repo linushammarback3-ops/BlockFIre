@@ -123,7 +123,7 @@ export function createCharacter(colorHex, name = null, fx = null) {
   aim.add(mount);
   const rigs = {};
   let cur = null, curId = null;
-  let curRar = null;
+  let curRar = null, curPap = false;
   const _w = new THREE.Vector3();
 
   if (name) root.add(nameSprite(name));
@@ -159,18 +159,21 @@ export function createCharacter(colorHex, name = null, fx = null) {
       if (champ && !crown) { crown = buildCrown(); head.add(crown); }
       if (crown) crown.visible = champ && !dead;
     },
-    setWeapon(id, rarity = 'common', drawTime = 0.3) {
+    setWeapon(id, rarity = 'common', drawTime = 0.3, pap = false) {
       if (!fx) return;
-      if (!id) { if (cur) cur.group.visible = false; cur = null; curId = null; curRar = null; return; }   // empty hands
-      if (id === curId) {                                  // same weapon, maybe a different rarity: recolour only
+      if (!id) { if (cur) cur.group.visible = false; cur = null; curId = null; curRar = null; curPap = false; return; }   // empty hands
+      pap = pap === true;
+      if (id === curId) {                                  // same weapon, maybe a different rarity / Pack-a-Punch state: recolour only
+        if (cur && pap !== curPap) { cur.setPap(pap); curPap = pap; if (curRar === rarity) cur.setRarityColor(RARITY[rarity].color); }
         if (rarity !== curRar && cur) { cur.setRarityColor(RARITY[rarity].color); curRar = rarity; }
         return;
       }
-      curRar = rarity;
+      curRar = rarity; curPap = pap;
       if (cur) cur.group.visible = false;
       if (!rigs[id]) { rigs[id] = new WeaponRig(id, fx); mount.add(rigs[id].group); }
       cur = rigs[id]; curId = id;
       cur.group.visible = !dead;
+      cur.setPap(pap);                                     // the rig is shared per weapon id: always match this instance's finish
       cur.setRarityColor(RARITY[rarity].color);
       cur.draw(drawTime);
     },

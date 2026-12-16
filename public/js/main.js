@@ -2,11 +2,11 @@ import * as THREE from 'three';
 import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
 import { C, createPlayerState, stepPlayer } from '/shared/movement.js';
 import { traceShot, resolveOrigin } from '/shared/combat.js';
-import { getStats, reloadTime, spreadDeg, spreadDir, recoilKick, RARITY, ADS, CONSUMABLES, tracerColor, MATCH, TEAMS, WEAPONS } from '/shared/weapons.js';
+import { getStats, reloadTime, spreadDeg, spreadDir, recoilKick, RARITY, ADS, CONSUMABLES, tracerColor, MATCH, TEAMS, WEAPONS, PERKS, MYSTERY_BOX, PAP } from '/shared/weapons.js';
 import { buildWorld } from './world.js';
-import { setActiveMap, DEFAULT_MAP_ID } from '/shared/map.js';
+import { setActiveMap, getMap, setOpenDoors, getOpenDoors, doorDistance, DEFAULT_MAP_ID } from '/shared/map.js';
 import { createCharacter } from './character.js';
-import { WeaponRig, FX } from './weapons.js';
+import { WeaponRig, FX, BUILDERS } from './weapons.js';
 import { SFX } from './audio.js';
 import { Loot } from './loot.js';
 import { settings } from './settings.js';
@@ -25,7 +25,7 @@ document.body.prepend(renderer.domElement);
 
 const scene = new THREE.Scene();
 const camera = new THREE.PerspectiveCamera(75, innerWidth / innerHeight, 0.1, 700);
-const world = buildWorld(scene);                        // Phase 7: starts on the default map; applyMap() swaps arenas between rounds
+const world = buildWorld(scene, undefined, { weaponModel: (id) => (BUILDERS[id] ? BUILDERS[id]().group : null) });   // Phase 9C: wall-buy silhouettes reuse the rig models. Phase 7: starts on the default map; applyMap() swaps arenas between rounds
 const { colliders, update: updateWorld } = world;      // `colliders` is refilled in place by world.setMap, so this reference stays valid
 // Soft environment reflections so the metallic weapon meshes read as metal (Lambert world/characters are unaffected).
 const pmrem = new THREE.PMREMGenerator(renderer);
@@ -54,7 +54,11 @@ let yaw = 0, pitch = 0, epoch = 0, myId = null, joined = false;
 let myChar = null;
 const SENS = 0.0022;
 const rc = { p: 0, y: 0 }, rcT = { p: 0, y: 0 };   // view recoil: displayed / target offsets (radians)
-let hp = 100, shield = 50, dead = false, deathUntil = 0, deathAngle = 0, deathPos = { x: 0, y: 0, z: 0 };
+let myPerks = [];                                    // Phase 9C: perk ids I own (server-authoritative, `perks` event); lost on death / round start
+let boxSt = { spotId: 0, state: 'idle', ownerId: null, weaponId: null };   // Phase 9C: Mystery Box state (`boxState` event)
+let stationBuy = { t: 0, kind: '' };                 // last E purchase request: the points drop that follows plays its sound
+const reloadMul = () => (myPerks.includes('speed') ? PERKS.speed.reloadMul : 1);   // Speed Cola: server and client use the same factor
+let hp = 100, maxHp = 100, shield = 50, dead = false, deathUntil = 0, deathAngle = 0, deathPos = { x: 0, y: 0, z: 0 };
 
 // Inventory (server is authoritative; client predicts ammo/reload for responsiveness)
 let inv = [null, null, null], slot = 0, healSlot = null;
@@ -64,7 +68,7 @@ let grenades = 0, lastThrowAt = 0;   // frag grenade stack (server-authoritative
 let revK = 0, revHeldMs = 0;   // minigun wind-up: 0..1 over `st.revUp` s while the trigger is held; `revHeldMs` is sent with each shot for the server check
 let burstLeft = 0, burstNextAt = 0;   // true burst fire: follow-up shots still queued in the current volley + when the next one is due
 const _ws = new Map();                                // memoised: stats are immutable and read every frame
-const wstats = (w) => { const k = w.id + ':' + w.rarity; let st = _ws.get(k); if (!st) { st = getStats(w.id, w.rarity); _ws.set(k, st); } return st; };
+const wstats = (w) => { const pap = w.pap === true, k = w.id + ':' + w.rarity + (pap ? ':pap' : ''); let st = _ws.get(k); if (!st) { st = getStats(w.id, w.rarity, pap); _ws.set(k, st); } return st; };   // Phase 9D: Pack-a-Punch instances have their own stats
 // Phase 4 match state (server-authoritative; endsAt / intermissionEnds are SERVER clock ms -> compare with serverNow()).
 let round = { n: 1, phase: 'live', endsAt: 0, intermissionEnds: 0, timeLimit: MATCH.roundMs, killLimit: MATCH.killLimit, result: null };
 const roundLive = () => round.phase === 'live';
@@ -73,6 +77,10 @@ const teamById = new Map();                           // socket id -> 'red' | 'b
 let teamScores = { red: 0, blue: 0 };                 // team kills this round (server-authoritative: roundInfo.teamScores + `teamScores` event)
 const isTdm = () => round.mode === 'tdm';
 const isGg = () => round.mode === 'gungame';
+// Phase 9A: Zombies (co-op PvE). First-person camera, points HUD, no shield bar / round clock / crates. `pointsById` is fed by init, `points`, `scores` rows.
+const isZm = () => round.mode === 'zombies';
+const pointsById = new Map();
+const myPoints = () => pointsById.get(myId) | 0;
 const myTeam = () => (isTdm() ? (teamById.get(myId) ?? null) : null);
 const isTeammate = (id) => { const t = myTeam(); return !!t && teamById.get(id) === t; };   // friendly fire is off: teammates are never targets
 // ---- end Phase 8 team helpers ----
@@ -203,6 +211,12 @@ function applyMap(id) {
   mapId = id; setActiveMap(id); world.setMap(id); loot.reset();
   return true;
 }
+// Phase 9B: mirror the server's open doors into shared collision (prediction + tracers) and the arena meshes. Call after applyMap().
+function syncDoors(ids = []) {
+  setOpenDoors(ids);
+  const open = new Set(ids);
+  for (const d of getMap(mapId).doors) world.setDoorOpen(d.id, open.has(d.id));
+}
 function applyChampion(id) {
   if (id === undefined) return;
   championId = id ?? null;
@@ -227,12 +241,12 @@ function syncTeams(rows) {
 function addRemote(p) {
   if (p.id === myId || remotes.has(p.id)) return;
   const char = createCharacter(p.color, p.name, fx);
-  char.setWeapon(p.w, p.r || 'common', 0.01);
+  char.setWeapon(p.w, p.r || 'common', 0.01, p.pap === true);
   char.setDead(!!p.dead);
   char.setChampion(!!p.champ);
   char.setTeam(isTdm() ? (teamById.get(p.id) ?? null) : null);
   scene.add(char.group);
-  const rem = { char, cur: { ...p }, target: { ...p }, w: p.w, r: p.r || 'common', dead: !!p.dead, name: p.name, ads: !!p.ads };
+  const rem = { char, cur: { ...p }, target: { ...p }, w: p.w, r: p.r || 'common', pap: p.pap === true, dead: !!p.dead, name: p.name, ads: !!p.ads };
   remotes.set(p.id, rem);
   syncGlint(rem);                                                    // late joiners see an already-scoped player's glint immediately
   $('count').textContent = remotes.size + 1;
@@ -248,23 +262,27 @@ function applyLoadout(weapons, s) {
   inv = weapons; slot = s;
   reloadEnd = 0; nextFire = 0; burst = 0; shotIdx = 0; burstLeft = 0; burstNextAt = 0; revK = 0; revHeldMs = 0;
   const w = inv[slot];
-  if (w) myChar.setWeapon(w.id, w.rarity, 0.01); else myChar.setWeapon(null);
+  if (w) myChar.setWeapon(w.id, w.rarity, 0.01, w.pap === true); else myChar.setWeapon(null);
   buildHotbar(); updateHud();
 }
 
-socket.on('init', ({ id, spawn, players, weapons, slot: s, hp: h, shield: sh, heal, grenades: g0, serverTime, crates, loot: lootList, round: rinfo, champion, mapId: mapId0 }) => {
+socket.on('init', ({ id, spawn, players, weapons, slot: s, hp: h, shield: sh, heal, grenades: g0, serverTime, crates, loot: lootList, round: rinfo, champion, mapId: mapId0, points: pts0, maxHp: mhp0, openDoors, perks: perks0, box: box0 }) => {
   myId = id;
   healSlot = heal || null; grenades = g0 | 0;
   const mine = players.find((p) => p.id === id);
   myChar = createCharacter(mine.color, null, fx);
+  hookViewmodel(myChar);
   scene.add(myChar.group);
   Object.assign(me, createPlayerState(spawn.x, spawn.y, spawn.z));
   prev = { x: me.x, y: me.y, z: me.z };
   applyMap(mapId0 ?? rinfo?.mapId);                                  // Phase 7: build the server's current arena before anything is placed in it
+  syncDoors(openDoors);                                              // Phase 9B
+  setBox(box0); setPerks(perks0 || []);                              // Phase 9C
   teamById.clear(); players.forEach((p) => teamById.set(p.id, p.team ?? null));
   players.forEach(addRemote);
   applyChampion(champion ?? rinfo?.champion ?? null);
-  hp = h; shield = sh;
+  hp = h; shield = sh; maxHp = mhp0 || 100;
+  pointsById.clear(); players.forEach((p) => { if (p.points !== undefined) pointsById.set(p.id, p.points | 0); }); if (pts0 !== undefined) pointsById.set(id, pts0 | 0);
   applyLoadout(weapons, s);
   crates.forEach((c) => loot.addCrate(c));
   lootList.forEach((l) => loot.addItem(l));
@@ -276,9 +294,11 @@ socket.on('init', ({ id, spawn, players, weapons, slot: s, hp: h, shield: sh, he
   sizeCompass();
   if (rinfo) applyRound(rinfo);
   applyTeams();                                                     // Phase 8: needs round.mode, so after applyRound
+  buildHotbar(); updateHud();                                       // Phase 9A: Zombies hides the shield bar + heal slot (also needs round.mode)
 });
 socket.on('playerJoined', (p) => { teamById.set(p.id, p.team ?? null); addRemote(p); applyTeams(); });
 socket.on('playerLeft', (id) => {
+  pointsById.delete(id);
   const r = remotes.get(id);
   if (r) { scene.remove(r.char.group); remotes.delete(id); }
   teamById.delete(id);
@@ -291,7 +311,7 @@ socket.on('snapshot', ({ players, champion }) => {
     const r = remotes.get(p.id);
     if (!r) continue;
     r.target = p;
-    if (p.w !== r.w || p.r !== r.r) { r.w = p.w; r.r = p.r; r.char.setWeapon(p.w, p.r || 'common', 0.3); }
+    if (p.w !== r.w || p.r !== r.r || (p.pap === true) !== !!r.pap) { r.w = p.w; r.r = p.r; r.pap = p.pap === true; r.char.setWeapon(p.w, p.r || 'common', 0.3, r.pap); }
     if (!!p.dead !== r.dead) { r.dead = !!p.dead; r.char.setDead(r.dead); if (!r.dead) Object.assign(r.cur, p); }
     r.ads = !!p.ads;
     syncGlint(r);
@@ -314,7 +334,7 @@ socket.on('knockback', ({ vx, vy, vz }) => {
 });
 socket.on('toast', toast);
 socket.on('disconnect', () => { msg.textContent = 'Disconnected from server'; });
-socket.on('scores', (s) => { scores = s; syncTeams(s); updateLeader(); if ($('score').style.display === 'block') renderScores(); });
+socket.on('scores', (s) => { scores = s; syncTeams(s); for (const r of s) if (r.points !== undefined) pointsById.set(r.id, r.points | 0); updateLeader(); if ($('score').style.display === 'block') renderScores(); });
 
 socket.on('ammo', (d) => {
   const w = inv[d.slot]; if (!w) return;
@@ -324,9 +344,9 @@ socket.on('ammo', (d) => {
 });
 
 // --- combat events ---
-socket.on('shot', ({ id, w, r: rar, o, ends }) => {   // another player fired
+socket.on('shot', ({ id, w, r: rar, o, ends, pap, chain }) => {   // another player fired
   const r = remotes.get(id); if (!r) return;
-  const st = getStats(w, rar || 'common');
+  const st = getStats(w, rar || 'common', pap === true);
   const from = r.char.muzzleWorld(new THREE.Vector3());
   r.char.fire();
   for (const e of ends) {
@@ -337,12 +357,14 @@ socket.on('shot', ({ id, w, r: rar, o, ends }) => {   // another player fired
   const dist = from.distanceTo(camera.position), vol = Math.max(0.05, 1 - dist / 90);
   SFX.shot(w, vol);
   if (st.pump) cycleSfx(w, vol);
+  if (chain && chain.length) { fx.arcs(chain); SFX.zap(vol); }                // Phase 9D: Wunderwaffe arcs
 });
+socket.on('chain', ({ segs }) => { if (segs && segs.length) { fx.arcs(segs); SFX.zap(0.8); } });   // Phase 9D: the shooter's own arcs (only the server knows them)
 socket.on('reloadStart', ({ id }) => {
   const r = remotes.get(id); if (!r) return;
   r.char.reload(reloadTime(getStats(r.w || 'pistol'), 0));
 });
-socket.on('weapon', ({ id, w, r: rar }) => { const r = remotes.get(id); if (r && (r.w !== w || r.r !== rar)) { r.w = w; r.r = rar; r.char.setWeapon(w, rar || 'common', 0.3); syncGlint(r); } });
+socket.on('weapon', ({ id, w, r: rar, pap }) => { const r = remotes.get(id); if (r && (r.w !== w || r.r !== rar || (pap === true) !== !!r.pap)) { r.w = w; r.r = rar; r.pap = pap === true; r.char.setWeapon(w, rar || 'common', 0.3, r.pap); syncGlint(r); } });
 
 socket.on('hit', ({ id, dmg, head, kill }) => {
   const r = remotes.get(id);
@@ -438,29 +460,73 @@ socket.on('lootGone', ({ id }) => loot.removeItem(id));
 socket.on('inv', ({ weapons, slot: s, keepState }) => {
   const prevSlot = slot;
   inv = weapons; slot = s;
-  if (keepState) { buildHotbar(); updateHud(); return; }           // ammo-pack refill: nothing else changes
+  if (keepState) {                                                 // ammo refill (pack / wall buy): nothing else changes
+    const cw = inv[slot]; if (reloadEnd && cw && cw.mag >= wstats(cw).mag) { reloadEnd = 0; myChar.cancelReload(); }
+    if (cw) myChar.setWeapon(cw.id, cw.rarity, 0.3, cw.pap === true);       // Phase 9D: a Pack-a-Punch upgrade changes the finish of the weapon in hand
+    buildHotbar(); updateHud(); return;
+  }
   reloadEnd = 0; burst = 0; shotIdx = 0; burstLeft = 0; burstNextAt = 0; revK = 0; revHeldMs = 0; myChar.cancelReload();
   const w = inv[slot];
-  if (w) { myChar.setWeapon(w.id, w.rarity, wstats(w).draw); nextFire = Math.max(nextFire, performance.now() + wstats(w).draw * 1000); if (slot !== prevSlot) SFX.pickup(); }
+  if (w) { myChar.setWeapon(w.id, w.rarity, wstats(w).draw, w.pap === true); nextFire = Math.max(nextFire, performance.now() + wstats(w).draw * 1000); if (slot !== prevSlot) SFX.pickup(); }
   else myChar.setWeapon(null);
   buildHotbar(); updateHud();
 });
 socket.on('vitals', ({ hp: h, shield: s }) => { hp = h; shield = s; updateHud(); });
+socket.on('points', ({ id, points }) => {                               // Phase 9A
+  const before = pointsById.get(id) | 0;
+  pointsById.set(id, points | 0); if (isZm() && id === myId) updateLeader();
+  if (id === myId && points < before && performance.now() - stationBuy.t < 1000) { stationBuy.t = 0; if (stationBuy.kind === 'box') SFX.crate(); else if (stationBuy.kind === 'pap') SFX.pap(); else SFX.buy(); }   // Phase 9C: the server accepted my purchase
+});
 socket.on('heal', ({ heal }) => { healSlot = heal; buildHotbar(); });
+socket.on('doorOpened', ({ id, by }) => {                              // Phase 9B
+  syncDoors([...getOpenDoors(), id]);
+  const door = getMap(mapId).doors.find((d) => d.id === id);
+  if (!door) return;
+  SFX.buy(by === myId ? 1 : Math.max(0.2, 1 - doorDistance(door, me.x, me.z) / 80));
+  toast(by === myId ? `Door opened (-$${door.cost})` : `${remotes.get(by)?.name ?? 'A teammate'} opened a door`);
+});
+// Phase 9C: perks + Mystery Box
+function renderPerks() {
+  const el = $('perks'); if (!el) return;
+  el.innerHTML = '';
+  for (const id of myPerks) {
+    const pk = PERKS[id]; if (!pk) continue;
+    const b = document.createElement('span'); b.className = 'perk'; b.style.borderColor = b.style.color = pk.color; b.title = pk.name;
+    b.textContent = pk.name; el.appendChild(b);
+  }
+  el.style.display = myPerks.length ? 'flex' : 'none';
+}
+function setPerks(list, mhp, mslots) {
+  myPerks = Array.isArray(list) ? [...list] : [];
+  if (mhp) maxHp = mhp; else if (!myPerks.includes('jugg')) maxHp = 100;
+  renderPerks();
+}
+function setBox(b) {
+  if (!b) return;
+  const prev = boxSt;
+  boxSt = { spotId: b.spotId | 0, state: b.state || 'idle', ownerId: b.ownerId ?? null, weaponId: b.weaponId ?? null };
+  world.updateBox(boxSt);
+  if (boxSt.ownerId === myId && prev.state !== 'ready' && boxSt.state === 'ready') SFX.crate();           // the box finished rolling: take your weapon
+}
+socket.on('perks', ({ perks, maxHp: mhp, maxSlots }) => { setPerks(perks, mhp, maxSlots); updateHud(); });
+socket.on('boxState', (b) => setBox(b));
 socket.on('died', ({ byName, w, respawnIn, x, y, z }) => {
   dead = true; mouseHeld = false; adsHeld = false; burstLeft = 0; burstNextAt = 0;
   deathUntil = performance.now() + respawnIn; deathPos = { x, y, z }; deathAngle = yaw;
   me.x = x; me.y = y; me.z = z; me.vx = me.vy = me.vz = 0;
   reloadEnd = 0; myChar.cancelReload(); myChar.setDead(true); myChar.group.visible = true;
-  $('dby').textContent = `by ${byName} — ${weaponName(w)}`;
+  $('dby').textContent = isZm() ? 'You are down — wait for the next round' : `by ${byName} — ${weaponName(w)}`;
   $('death').style.display = 'block'; $('reload').style.display = 'none'; $('prompt').style.display = 'none';
 });
-socket.on('respawn', ({ x, y, z, epoch: e, hp: h, shield: s, weapons, slot: sl, heal, grenades: g0 }) => {
+socket.on('respawn', ({ x, y, z, epoch: e, hp: h, shield: s, weapons, slot: sl, heal, grenades: g0, points: pts, maxHp: mhp }) => {
   teleportTo(x, y, z, e);
-  dead = false; hp = h; shield = s; healSlot = heal || null; grenades = g0 | 0; pitch = 0; rc.p = rc.y = rcT.p = rcT.y = 0;
+  if (pts !== undefined) pointsById.set(myId, pts | 0);
+  dead = false; hp = h; maxHp = mhp || 100; shield = s; healSlot = heal || null; grenades = g0 | 0; pitch = 0; rc.p = rc.y = rcT.p = rcT.y = 0;
   myChar.setDead(false);
+  setPerks([]);                                                      // Phase 9C: perks never survive a respawn / round start
   applyLoadout(weapons, sl);
   if (myChar.weaponRig) myChar.weaponRig.draw(0.4);
+  if (vm.cur) vm.cur.draw(0.4);
   $('death').style.display = 'none';
 });
 
@@ -470,8 +536,11 @@ socket.on('roundStart', (info) => {
   fx.clearProjs(); grenades = 0; buildHotbar();                      // in-flight grenades / rockets and the grenade stack never carry over
   const switched = applyMap(info.mapId);                             // Phase 7: new arena? (sent before the respawn teleport)
   if (switched && info.crates) info.crates.forEach((c) => loot.addCrate(c));
+  syncDoors(info.openDoors);                                         // Phase 9B: relock (also when the map did not change)
+  setBox(info.box);                                                  // Phase 9C: the box is back at spot 0 (perks are cleared by the `perks` event that follows)
   myMapVote = null; myModeVote = null;
   applyRound(info); applyChampion(info.champion); applyTeams();                 // Phase 8: the new round may be TDM (or FFA again)
+  buildHotbar(); updateHud();                                                    // Phase 9A: ... or Zombies (no shield bar / heal slot)
   $('streak').textContent = '';
   toast(`Round ${info.n} — go!${switched ? ' · ' + (info.mapName || '') : ''}${isTdm() ? ' · Team Deathmatch' : ''}`); SFX.roundStart();
 });
@@ -501,7 +570,7 @@ function startReload() {
   const w = inv[slot]; if (!w) return;
   const st = wstats(w);
   if (w.mag >= st.mag || w.reserve <= 0) return;
-  const dur = reloadTime(st, w.mag);
+  const dur = reloadTime(st, w.mag) * reloadMul();                  // Phase 9C: Speed Cola halves it (the server applies the same factor)
   burstLeft = 0; burstNextAt = 0; revK = 0; revHeldMs = 0;
   reloadEnd = performance.now() + dur * 1000 + 60;   // small margin: server finishes ~half an RTT later than we do
   myChar.reload(dur);
@@ -515,18 +584,81 @@ function finishReloadLocal() {
   w.mag += take; w.reserve -= take; reloadEnd = 0; updateHud();
 }
 function cycleWeapon() {
-  for (let i = 1; i <= 3; i++) { const n = (slot + i) % 3; if (inv[n]) { switchTo(n); return; } }
+  for (let i = 1; i <= inv.length; i++) { const n = (slot + i) % inv.length; if (inv[n]) { switchTo(n); return; } }       // Phase 9A: 2 slots in Zombies (3 with Mule Kick)
 }
 // Pump / bolt cycle sound a moment after the shot (shotgun pump, sniper bolt).
 const cycleSfx = (id, vol) => setTimeout(() => (id === 'sniper' ? SFX.bolt(vol) : SFX.pump(vol)), id === 'sniper' ? 450 : 250);
 let promptTarget = null;
-function interact() { if (promptTarget) socket.emit('interact', { k: promptTarget.k, id: promptTarget.id }); }
+function interact() {
+  if (!promptTarget) return;
+  if (promptTarget.k === 'door') socket.emit('buyDoor', { id: promptTarget.id });   // Phase 9B: server validates reach + points
+  else if (promptTarget.k === 'wall') { stationBuy = { t: performance.now(), kind: 'wall' }; socket.emit('buyWall', { id: promptTarget.id }); }   // Phase 9C
+  else if (promptTarget.k === 'perk') { stationBuy = { t: performance.now(), kind: 'perk' }; socket.emit('buyPerk', { id: promptTarget.id }); }
+  else if (promptTarget.k === 'pap') { stationBuy = { t: performance.now(), kind: 'pap' }; socket.emit('buyPap'); }   // Phase 9D
+  else if (promptTarget.k === 'box') {
+    if (promptTarget.mode === 'buy') { stationBuy = { t: performance.now(), kind: 'box' }; socket.emit('useBox'); }
+    else if (promptTarget.mode === 'take') socket.emit('claimBox');
+  }
+  else socket.emit('interact', { k: promptTarget.k, id: promptTarget.id });
+}
+// Phase 9B: nearest closed door within reach (Zombies), or null.
+const DOOR_PROMPT_REACH = 3.2;
+function nearestDoor() {
+  let best = null, bd = DOOR_PROMPT_REACH;
+  const open = new Set(getOpenDoors());
+  for (const d of getMap(mapId).doors) {
+    if (open.has(d.id) || me.y >= d.y1) continue;
+    const dist = doorDistance(d, me.x, me.z);
+    if (dist <= bd) { bd = dist; best = { k: 'door', id: d.id, cost: d.cost }; }
+  }
+  return best;
+}
+// Phase 9C: nearest wall buy / perk machine / Mystery Box within STATION_REACH (same 3.2 m as the server check), or null. Owned perks give no prompt.
+const STATION_PROMPT_REACH = 3.2;                                       // = STATION_REACH of the server check
+function nearestStation() {
+  const M = getMap(mapId);
+  const near = (s, reach = STATION_PROMPT_REACH) => Math.hypot(s.x - me.x, s.z - me.z) < reach && Math.abs(me.y - (s.y || 0)) < 3;
+  for (const wb of M.wallBuys || []) {
+    if (!near(wb)) continue;
+    const owned = inv.some((w) => w && w.id === wb.weaponId);
+    return { k: 'wall', id: wb.id, owned, cost: owned ? wb.ammoCost : wb.cost, weaponId: wb.weaponId };
+  }
+  for (const pm of M.perkMachines || []) {
+    if (!near(pm) || myPerks.includes(pm.perkId)) continue;
+    return { k: 'perk', id: pm.id, perkId: pm.perkId, cost: PERKS[pm.perkId].cost };
+  }
+  const pap = M.papMachine;                                              // Phase 9D: Pack-a-Punch (server reach is 3.5 m, the prompt stays just inside it)
+  if (pap && near(pap, 3.4) && inv[slot]) { const w = inv[slot]; return { k: 'pap', id: pap.id, upgraded: w.pap === true, cost: w.pap === true ? PAP.ammoCost : PAP.cost, weaponId: w.id }; }
+  const spot = (M.boxSpots || []).find((s) => near(s));                              // (boxSt is only read once a chest spot is in reach)
+  if (spot && spot.id === boxSt.spotId) {
+    if (boxSt.state === 'idle') return { k: 'box', mode: 'buy', cost: MYSTERY_BOX.cost };
+    if (boxSt.state === 'ready' && boxSt.ownerId === myId) return { k: 'box', mode: 'take', weaponId: boxSt.weaponId };
+    return { k: 'box', mode: 'wait', state: boxSt.state };                // rolling (or somebody else's weapon): informational only
+  }
+  return null;
+}
 function updatePrompt() {
   const el = $('prompt');
-  promptTarget = (dead || !roundLive() || isGg()) ? null : loot.nearest(me.x, me.y, me.z);
+  promptTarget = (dead || !roundLive() || isGg()) ? null : isZm() ? (nearestDoor() || nearestStation()) : loot.nearest(me.x, me.y, me.z);
   if (!promptTarget) { el.style.display = 'none'; return; }
   let html;
-  if (promptTarget.k === 'crate') html = '<b>E</b> Open loot crate';
+  if (promptTarget.k === 'door') {
+    const text = `Open Door ($${promptTarget.cost})`;
+    html = `<b>E</b> ${myPoints() < promptTarget.cost ? `<span style="color:#ff5a4d">${text}</span>` : text}`;
+  } else if (promptTarget.k === 'wall') {
+    const nm = getStats(promptTarget.weaponId).name, text = promptTarget.owned ? `Refill Ammo ($${promptTarget.cost})` : `Buy ${nm} ($${promptTarget.cost})`;
+    html = `<b>E</b> ${myPoints() < promptTarget.cost ? `<span style="color:#ff5a4d">${text}</span>` : text}`;
+  } else if (promptTarget.k === 'perk') {
+    const pk = PERKS[promptTarget.perkId], text = `Buy ${pk.name} ($${pk.cost})`;
+    html = `<b>E</b> ${myPoints() < pk.cost ? `<span style="color:#ff5a4d">${text}</span>` : `<span style="color:${pk.color}">${text}</span>`}`;
+  } else if (promptTarget.k === 'pap') {
+    const text = promptTarget.upgraded ? `Upgraded Ammo ($${promptTarget.cost})` : `Pack-a-Punch ($${promptTarget.cost})`;
+    html = `<b>E</b> ${myPoints() < promptTarget.cost ? `<span style="color:#ff5a4d">${text}</span>` : `<span style="color:#ff3df7">${text}</span>`}`;
+  } else if (promptTarget.k === 'box') {
+    if (promptTarget.mode === 'buy') { const text = `Buy Mystery Box $${MYSTERY_BOX.cost}`; html = `<b>E</b> ${myPoints() < MYSTERY_BOX.cost ? `<span style="color:#ff5a4d">${text}</span>` : text}`; }
+    else if (promptTarget.mode === 'take') html = `<b>E</b> Take ${getStats(promptTarget.weaponId).name}`;
+    else html = promptTarget.state === 'rolling' ? 'Rolling...' : 'Mystery Box in use';
+  } else if (promptTarget.k === 'crate') html = '<b>E</b> Open loot crate';
   else if (promptTarget.data.kind === 'item') {
     const c = CONSUMABLES[promptTarget.data.type];
     html = `<b>E</b> Pick up <span style="color:${c.color}">${c.name}</span>`;
@@ -542,7 +674,7 @@ function switchTo(n) {
   slot = n; reloadEnd = 0; burst = 0; burstLeft = 0; burstNextAt = 0; revK = 0; revHeldMs = 0;
   const w = inv[n], st = wstats(w);
   nextFire = Math.max(nextFire, performance.now() + st.draw * 1000);
-  myChar.setWeapon(w.id, w.rarity, st.draw);
+  myChar.setWeapon(w.id, w.rarity, st.draw, w.pap === true);
   SFX.draw();
   socket.emit('switch', { slot: n });
   buildHotbar(); updateHud();
@@ -617,7 +749,7 @@ function tryFire(now) {
   //    (target "kissing" us, muzzle poking through/behind it), shoot straight down the crosshair ray instead.
   //    This is the fix for "hit effects but no damage" at melee range. Both sides then validate with the
   //    shared resolveOrigin(), so client prediction and server authority use identical origins.
-  myChar.muzzleWorld(_m);
+  if (vm.on && vm.cur) vmMuzzle(_m); else myChar.muzzleWorld(_m);     // Phase 9A: first person fires from the viewmodel's muzzle
   const from = _m.clone();
   const muzzleAhead = (from.x - camStart[0]) * camDir[0] + (from.y - camStart[1]) * camDir[1] + (from.z - camStart[2]) * camDir[2];
   const pointBlank = aimHit.t <= muzzleAhead + 0.25;
@@ -673,6 +805,48 @@ function tryFire(now) {
 
 let recoilDecay = 8;
 
+// ---------- Phase 9A: first-person viewmodel (Zombies) ----------
+// In Zombies the camera sits at the eye and the character body is hidden, so the gun is drawn by a camera-local WeaponRig (one per weapon id,
+// created lazily the first time that weapon is held in first person). It mirrors myChar's weapon events (fire / reload / cancelReload / rev / draw,
+// forwarded by hookViewmodel) and is kept in sync with `inv[slot]` every frame. Same WeaponRig class => same animations, shells and pooled muzzle
+// flash light (no new lights, no additive meshes). `vm.root` is a child of the camera; the camera itself is a child of the scene.
+const vm = { root: new THREE.Group(), rigs: {}, cur: null, id: null, rar: null, pap: null, on: false };
+vm.root.visible = false;
+camera.add(vm.root); scene.add(camera);
+const isFirstPerson = () => isZm() && !dead;
+function vmSync(dt) {
+  const w = inv[slot], want = isFirstPerson() && !!w;
+  if (want) {
+    if (w.id !== vm.id) {                                            // weapon changed (or first use): swap the rig + play its draw animation
+      if (vm.cur) vm.cur.group.visible = false;
+      if (!vm.rigs[w.id]) { vm.rigs[w.id] = new WeaponRig(w.id, fx); vm.root.add(vm.rigs[w.id].group); }
+      vm.cur = vm.rigs[w.id]; vm.id = w.id; vm.rar = null; vm.pap = null;
+      vm.cur.group.visible = true; vm.cur.draw(wstats(w).draw);
+    }
+    if ((w.pap === true) !== vm.pap) { vm.cur.setPap(w.pap === true); vm.pap = w.pap === true; vm.rar = null; }   // Phase 9D
+    if (w.rarity !== vm.rar) { vm.cur.setRarityColor(RARITY[w.rarity].color); vm.rar = w.rarity; }
+  }
+  vm.on = want;
+  vm.root.visible = want && scopeK < 0.3;                            // a scoped weapon hands over to the scope overlay
+  if (!want) return;
+  // Right-hand hip position in camera space; ADS pulls the gun to the centre line. Barrel points down -Z like in the character rig.
+  const k = adsK;
+  vm.root.position.set(0.24 * (1 - k) + 0.02 * k, -0.22 * (1 - k) - 0.14 * k, -0.42);
+  vm.root.rotation.set(0.02, 0.05 * (1 - k), 0);
+  vm.root.scale.setScalar(0.75);
+  vm.cur.update(dt);
+}
+function vmMuzzle(out) {                                              // world position of the first-person muzzle (needs fresh matrices: the camera moved this frame)
+  camera.updateMatrixWorld(true);
+  return vm.cur.muzzle.getWorldPosition(out);
+}
+function hookViewmodel(ch) {                                          // forward the local character's weapon events to the viewmodel rig (methods use closures, not `this`)
+  for (const [name, fn] of [['fire', () => vm.cur && vm.on && vm.cur.fire()], ['reload', (d) => vm.cur && vm.cur.reload(d)],
+    ['cancelReload', () => vm.cur && vm.cur.cancelReload()], ['setRev', (k) => vm.cur && vm.on && vm.cur.setRev(k)]]) {
+    const orig = ch[name]; ch[name] = (...a) => { orig(...a); fn(...a); };
+  }
+}
+
 // ---------- Camera (over-the-shoulder, collision-safe) ----------
 const SHOULDER = 0.7, CAM_DIST = 4.2, ADS_SHOULDER = 0.9, ADS_DIST = 2.7;
 let camFrac = 1, eyeH = 1.55;
@@ -689,9 +863,11 @@ function updateCamera(px, py, pz, dt) {
 
   // Scope weapons: as scopeK -> 1 the camera slides to the player's eye (true scoped view, body hidden). Never exactly 0 distance.
   const sc = scopeK * 0.97;
-  const sh = (SHOULDER + (ADS_SHOULDER - SHOULDER) * adsK) * (1 - sc), cd = (CAM_DIST + (ADS_DIST - CAM_DIST) * adsK) * (1 - sc);
+  let sh = (SHOULDER + (ADS_SHOULDER - SHOULDER) * adsK) * (1 - sc), cd = (CAM_DIST + (ADS_DIST - CAM_DIST) * adsK) * (1 - sc);
+  const fp = isZm() && !dead;                                          // Phase 9A: Zombies = locked first person (camera 3 cm behind the eye, body hidden)
+  if (fp) { sh = 0; cd = 0.03; myChar.group.visible = false; }
   _dir.copy(_r).multiplyScalar(sh).addScaledVector(_f, -cd);
-  _dir.y += 0.15 * (1 - sc);
+  _dir.y += fp ? 0 : 0.15 * (1 - sc);
   const len = _dir.length();
   _dir.divideScalar(len);
 
@@ -747,10 +923,11 @@ function buildHotbar() {
   inv.forEach((w, i) => {
     const d = document.createElement('div');
     d.className = 'slot' + (i === slot ? ' on' : '') + (w ? '' : ' empty');
-    if (w) { d.style.borderColor = RARITY[w.rarity].color; d.innerHTML = `<b>${i + 1}</b>${getStats(w.id).name}`; }
+    if (w) { d.style.borderColor = w.pap === true ? PAP.tracer : RARITY[w.rarity].color; d.innerHTML = `<b>${i + 1}</b>${getStats(w.id, 'common', w.pap === true).name}`; if (w.pap === true) d.style.color = PAP.tracer; }
     else d.innerHTML = `<b>${i + 1}</b>empty`;
     hb.appendChild(d);
   });
+  if (isZm()) return;                                                   // Phase 9A: Zombies shows only the weapon slots (2, or 3 with Mule Kick): no heal slot, no grenades
   const hd = document.createElement('div');
   hd.className = 'slot' + (healSlot ? '' : ' empty');
   if (healSlot) { const c = CONSUMABLES[healSlot.type]; hd.style.borderColor = c.color; hd.innerHTML = `<b>4/Q</b>${c.name} ×${healSlot.n}`; }
@@ -763,14 +940,16 @@ function buildHotbar() {
 }
 
 function updateHud() {
-  $('hpbar').style.width = `${Math.max(0, hp)}%`; $('hptxt').textContent = Math.ceil(hp);
+  const zmHud = isZm();
+  $('shwrap').style.display = zmHud ? 'none' : '';                      // Phase 9A: no shields in Zombies
+  $('hpbar').style.width = `${Math.max(0, Math.min(100, (hp / (maxHp || 100)) * 100))}%`; $('hptxt').textContent = Math.ceil(hp);
   $('shbar').style.width = `${(Math.max(0, shield) / 50) * 100}%`; $('shtxt').textContent = Math.ceil(shield);
   [...$('hotbar').children].forEach((el, i) => el.classList.toggle('on', i === slot));
   const w = inv[slot];
   if (!w) { $('wname').textContent = 'Unarmed'; $('wname').style.color = '#aaa'; $('ammonum').innerHTML = '— <small>find a weapon</small>'; $('ammonum').classList.remove('low'); return; }
   const st = wstats(w);
-  $('wname').textContent = `${RARITY[w.rarity].name} ${st.name}`;
-  $('wname').style.color = RARITY[w.rarity].color;
+  if (w.pap === true) { $('wname').textContent = st.name; $('wname').style.color = PAP.tracer; }        // Phase 9D: papName in magenta
+  else { $('wname').textContent = `${RARITY[w.rarity].name} ${st.name}`; $('wname').style.color = RARITY[w.rarity].color; }
   const n = $('ammonum');
   n.innerHTML = `${w.mag} <small>/ ${w.reserve}</small>`;
   n.classList.toggle('low', w.mag <= Math.ceil(st.mag * 0.25));
@@ -827,8 +1006,9 @@ let lastSec = -1;
 function applyRound(info) {
   round = { ...round, ...info };
   if (info.teamScores) teamScores = info.teamScores;                   // Phase 8: every roundInfo carries the team scores
-  $('rnum').textContent = `Round ${round.n}`;
-  $('rmap').textContent = [round.mapName, isTdm() ? (round.modeName || 'Team Deathmatch') : isGg() ? (round.modeName || 'Gun Game') : ''].filter(Boolean).join(' · ');
+  $('rnum').textContent = isZm() ? `Wave ${round.wave || 1}` : `Round ${round.n}`;       // Phase 9A: Zombies shows the wave instead of the round
+  $('rtime').style.display = isZm() ? 'none' : '';                                   // ... and has no countdown
+  $('rmap').textContent = [round.mapName, isTdm() ? (round.modeName || 'Team Deathmatch') : isGg() ? (round.modeName || 'Gun Game') : isZm() ? (round.modeName || 'Zombies') : ''].filter(Boolean).join(' · ');
   lastSec = -1;
   updateLeader();
   if (round.phase === 'ended' && round.result) showRoundEnd(round); else { $('roundend').style.display = 'none'; renderMapVote(round); }
@@ -845,9 +1025,10 @@ function updateTeamHud() {
 }
 function updateLeader() {
   const rows = [...scores].sort((a, b) => b.kills - a.kills || a.deaths - b.deaths), top = rows[0], el = $('rlead');
-  el.textContent = '';
+  el.textContent = ''; el.classList.toggle('pts', isZm());
   if (isTdm()) { updateTeamHud(); return; }
   $('rteams').style.display = 'none';
+  if (isZm()) { el.textContent = `$${myPoints()}`; return; }          // Phase 9A: Zombies shows your points (`$500`) instead of the kill leader
   if (isGg()) {                                                    // Gun Game: show ladder progress (kills + 1, capped at the last rung)
     const tier = (s) => Math.min((s?.kills || 0) + 1, round.killLimit), mine = scores.find((s) => s.id === myId);
     const b = document.createElement('b'); b.textContent = top ? (top.id === myId ? 'You' : top.name) : 'You';
@@ -862,6 +1043,7 @@ function updateLeader() {
   if (mine && top.id !== myId) el.append(` · You ${mine.kills}`);
 }
 function updateRoundHud() {
+  if (isZm()) { if (!roundLive()) $('rcount').textContent = Math.max(0, Math.ceil((round.intermissionEnds - serverNow()) / 1000)); return; }   // Phase 9A: no clock
   const sec = Math.ceil((roundLive() ? Math.max(0, round.endsAt - serverNow()) : 0) / 1000);
   if (sec !== lastSec) {
     lastSec = sec;
@@ -872,10 +1054,14 @@ function updateRoundHud() {
 }
 function showRoundEnd(info) {
   const r = info.result, pod = $('podium'); pod.textContent = '';
-  const team = r.mode === 'tdm';                                 // Phase 8: Team Deathmatch round (podium = the winning team's top players)
+  const team = r.mode === 'tdm', zmr = r.mode === 'zombies';        // Phase 8: Team Deathmatch round (podium = the winning team's top players); Phase 9A: Zombies (podium = top points)
   mouseHeld = false; $('prompt').style.display = 'none';
   $('rtitle').textContent = `ROUND ${r.n} COMPLETE`;
-  if (team) {
+  if (zmr) {
+    $('rwinner').textContent = `Wave ${r.wave || info.wave || 1} - team down`; $('rwinner').style.color = '';
+    $('rscore').style.display = 'none'; $('rchamp').style.display = 'none';
+    $('rreason').textContent = 'Everybody went down';
+  } else if (team) {
     const wt = r.winnerTeam && TEAMS[r.winnerTeam], ts = r.teamScores || { red: 0, blue: 0 };
     $('rwinner').textContent = wt ? `${wt.name} Team wins` : 'Draw';
     $('rwinner').style.color = wt ? wt.color : '';
@@ -894,8 +1080,8 @@ function showRoundEnd(info) {
     const e = r.podium[i]; if (!e) continue;
     const d = document.createElement('div'); d.className = `pod p${i + 1}${e.id === myId ? ' me' : ''}${team && e.team ? ' t-' + e.team : ''}`;
     const n = document.createElement('div'); n.className = 'pn'; n.textContent = e.name;
-    if (!r.draw && e.id === r.winnerId) { const cb = document.createElement('span'); cb.className = 'champ'; cb.textContent = 'CHAMPION'; n.appendChild(cb); }
-    const k = document.createElement('div'); k.className = 'pk'; k.textContent = `${e.kills} kills · ${e.deaths} deaths`;
+    if (!zmr && !r.draw && e.id === r.winnerId) { const cb = document.createElement('span'); cb.className = 'champ'; cb.textContent = 'CHAMPION'; n.appendChild(cb); }
+    const k = document.createElement('div'); k.className = 'pk'; k.textContent = zmr ? `$${e.points | 0}` : `${e.kills} kills · ${e.deaths} deaths`;
     const b = document.createElement('div'); b.className = 'bar'; b.textContent = i + 1;
     d.append(n, k, b); pod.appendChild(d);
   }
@@ -1077,8 +1263,9 @@ function frame(now) {
       $('dtimer').textContent = Math.max(0, (deathUntil - now) / 1000).toFixed(1);
     } else {
       const camDist = updateCamera(rx, ry, rz, dt);
-      myChar.group.visible = camDist > 1.1;
+      myChar.group.visible = !isFirstPerson() && camDist > 1.1;
     }
+    vmSync(dt);
 
     updateRev(dt);
     if (!dead && locked() && roundLive()) tryFire(now);          // no shooting during the round-end intermission
@@ -1099,7 +1286,7 @@ function frame(now) {
       crossEls[0].style.left = `${-gap - 8}px`; crossEls[1].style.left = `${gap}px`;
       crossEls[2].style.top = `${-gap - 8}px`; crossEls[3].style.top = `${gap}px`;
       const rl = $('reload');
-      if (reloadEnd && !dead) { rl.style.display = 'block'; const tot = reloadTime(st, 0) * 1000; $('reloadfill').style.width = `${Math.min(100, 100 - ((reloadEnd - now) / Math.max(tot, 1)) * 100)}%`; }
+      if (reloadEnd && !dead) { rl.style.display = 'block'; const tot = reloadTime(st, 0) * 1000 * reloadMul(); $('reloadfill').style.width = `${Math.min(100, 100 - ((reloadEnd - now) / Math.max(tot, 1)) * 100)}%`; }
       else rl.style.display = 'none';
     }
 
@@ -1124,4 +1311,4 @@ function frame(now) {
 requestAnimationFrame(frame);
 
 // Debug handle for automated tests / console poking.
-window.__bf = { get round() { return round; }, get teamScores() { return teamScores; }, get team() { return myTeam(); }, teamById, get championId() { return championId; }, get scopeK() { return scopeK; }, setView(y, p) { yaw = y; pitch = p; }, fx, get adsK() { return adsK; }, me, remotes, get inv() { return inv; }, get hp() { return hp; }, get dead() { return dead; }, get slot() { return slot; }, socket, camera, scene, loot, get crates() { return loot.crates; } };
+window.__bf = { get round() { return round; }, get teamScores() { return teamScores; }, get team() { return myTeam(); }, teamById, get championId() { return championId; }, get points() { return myPoints(); }, pointsById, vm, get scopeK() { return scopeK; }, setView(y, p) { yaw = y; pitch = p; }, fx, get adsK() { return adsK; }, me, remotes, get inv() { return inv; }, get hp() { return hp; }, get dead() { return dead; }, get slot() { return slot; }, socket, camera, scene, loot, get crates() { return loot.crates; } };

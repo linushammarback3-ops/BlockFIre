@@ -1,0 +1,1092 @@
+--- a/HANDOFF.md
++++ b/HANDOFF.md
+@@ -1,6 +1,6 @@
+-# Blockfire: Handoff Notes (state after Phase 9B Outpost map + doors, Phase 9A Zombies foundation + Phase 8 + TTK pass 2 / 16 weapons)
++# Blockfire: Handoff Notes (state after Phase 9C wall buys / perks / Mystery Box, Phase 9B Outpost map + doors, Phase 9A Zombies foundation + Phase 8 + TTK pass 2 / 16 weapons)
+ 
+-Written so another dev/AI can continue with only this file and the code. Read sections 1-2 first, 4 for what Phase 4 added, **4b for Phase 6 (champion cosmetics)**, **4c for Phase 7 (multi-map)**, **4d for Phase 8 (Team Deathmatch)**, **4e for the TTK rebalance + 8 new weapon archetypes (current weapon numbers live there)**, **4f for Phase 9A (Zombies PvE mode foundation: first-person camera, points, passive regen)**, **4g for Phase 9B (Outpost arena, purchasable doors)**, 9 before touching anything.
++Written so another dev/AI can continue with only this file and the code. Read sections 1-2 first, 4 for what Phase 4 added, **4b for Phase 6 (champion cosmetics)**, **4c for Phase 7 (multi-map)**, **4d for Phase 8 (Team Deathmatch)**, **4e for the TTK rebalance + 8 new weapon archetypes (current weapon numbers live there)**, **4f for Phase 9A (Zombies PvE mode foundation: first-person camera, points, passive regen)**, **4g for Phase 9B (Outpost arena, purchasable doors)**, **4h for Phase 9C (wall buys, perk machines, Mystery Box)**, 9 before touching anything.
+ NOTE: the code also contains Gun Game (`MODES.gungame`, `gg()`), frag grenades (`grenades`, `throwGrenade`, `projSpawn/projPos/projExplode`) and extra weapons (minigun, rpg) that older sections of this file do not describe; read the code for those.
+ 
+ ## 1. What the project is
+@@ -240,7 +240,44 @@
+ ### Tests
+ Suite 11, **zombies-doors** (registry, 6 m lane rule, per-door flood fill, collision / raycast / movement closed vs open, catwalk run, real-server purchase validation, late join, relock, forced map, client prompt). **world** also checks the door meshes. No existing assertion changed. **No browser playtest yet:** check gate look, lintels, deck ramps and lane feel by eye.
+ 
++## 4h. Phase 9C: wall buys, perk machines, Mystery Box (Zombies, Outpost only)
++Still **no zombies / waves**: points are only spent here, nothing awards them yet (500 start points buy exactly the $500 shotgun). Test with `adminCmd` / the `__bfTest.addPoints` hook.
++
++### Shared
++- `shared/weapons.js`: `PERKS = { jugg {cost 2500, maxHp 250}, speed {cost 3000, reloadMul 0.5}, mule {cost 4000, slots 3} }` (each with `id, name, color`), `MYSTERY_BOX = { cost 950, rollMs 3200, claimWindowMs 8000, movesAfterRolls [5, 9] }` and `STATION_REACH = 3.2`. **`movesAfterRolls` is reserved / unused**: the server relocates the box after `box.maxRolls` (= 6) claimed rolls. `ZOMBIES.muleKickSlots` (9A) still exists; `applyPerks` treats both `'mule'` and the 9A spelling `'mulekick'` as Mule Kick.
++- `shared/map.js`: every map has `wallBuys / perkMachines / boxSpots` (`[]` except `outpost`). `yaw` = three.js `rotation.y` of the station: its front normal is (sin yaw, cos yaw) in (x, z) (0 faces +z, PI/2 faces +x, PI faces -z, -PI/2 faces -x). `y` = floor height. No colliders, so the 9B layout rules / flood fills are unaffected.
++
++| station | id | where | data |
++|---|---|---|---|
++| wall buy | W0 / W1 | courtyard, south face of the z = 0 wall (x -14 / 14) | shotgun $500 / ammo $250, smg $750 / $375 |
++| wall buy | W2 / W3 | East Wing: x = 29 wall face (z 20) / east boundary wall (z 0) | burst_ar $1000 / $500, ar $1250 / $625 |
++| wall buy | W4 | West Wing, x = -29 wall face (z 20) | auto_shotgun $1400 / $700 |
++| perk | P0 / P1 / P2 | against the boundary wall: (74.45, 20) East Wing, (-74.45, 20) West Wing, (0, -74.45) Vault Hall | jugg / speed / mule |
++| box spot | 0 / 1 / 2 / 3 | (-26.4, 60) courtyard, (29.6, 56) East, (-29.6, -56) West, (26.4, -66) Vault | spot 0 active at round start |
++Tested: the spot 1.6 m in front of each station is free and reachable on foot with all doors open, plaques hang flush on a wall, cabinets / chests (1.5 x 0.9 m) intersect no box or ramp.
++
++### Server (server/index.js, section "Phase 9C")
++All four handlers require `zm() && !p.dead && isLive()` and `dist2 < STATION_REACH` (XZ, plus |dy| < 3).
++- `buyWall { id }`: holds `wb.weaponId` in any slot -> `ammoCost`, mag + reserve back to full (`inv { keepState: true }`; "Ammo already full" toast, not charged, when nothing to refill); else `cost` and a Common weapon into the first empty slot, or over `p.slot` when all `p.maxSlots` are full (`giveWeapon`, switches to it, `sendInventory` = `inv` + broadcast `weapon`). Always `points` (via `addPoints`), `scores`, `toast`. Not enough points -> toast "Not enough points".
++- `buyPerk { id }`: perk of that machine, not owned, `points >= cost`. `p.perks.add`, `applyPerks(p)` (now sets BOTH `maxSlots` and `maxHp` from the perk set), jugg fills HP, mule pushes `null` into `p.weapons`. Emits `perks { perks, maxHp, maxSlots }` (to the buyer), `inv`, `vitals`, `points`, `scores`, `toast`. Speed Cola: the `reload` handler multiplies the reload time by `PERKS.speed.reloadMul` (the client does the same locally, `reloadMul()`).
++- Loss: `eliminate()` calls `clearPerks(victim)` in Zombies (perks cleared, `maxHp` / `maxSlots` reset, weapons trimmed to 2, `perks` + `inv` sent); `startRound()` -> `resetLife` already cleared them, and now also sends every player a `perks` event after the respawns.
++- Mystery Box: module state `box = { spotId, state: 'idle'|'rolling'|'ready', ownerId, weaponId, readyAt, expiresAt, rolls, maxRolls: 6 }` (`'moving'` from the brief is not used: a relocation happens inside the claim). Mutated in place; reset by `resetBox()` in `startRound()`. `useBox` (idle, in reach of the ACTIVE spot, $950): rolling, random weapon of `WEAPON_IDS` minus `pistol`, `boxState` broadcast **with `weaponId: null`** (the weapon is only revealed when ready). `boxTick(t)` (20 Hz loop, next to `lootTick`): rolling and `t >= readyAt` -> ready (+ `expiresAt`); ready and expired -> idle, no refund; the owner leaving (rolling or ready) or going down (ready) also closes it. `claimBox` (ready, owner, in reach): `giveWeapon`, `rolls++`; `rolls >= maxRolls` -> `spotId` = a random OTHER spot, `rolls = 0`, broadcast toast "Mystery Box moved!"; then idle + `boxState`.
++- `init` (Zombies): `perks: []`, `box`; `roundStart` (Zombies): `box`. Test hook now also exposes `box`.
++
++### Client
++- `public/js/world.js`: `buildWorld(scene, mapId?, opts?)`; `opts.weaponModel(id)` supplies the rig model for the wall-buy silhouette (main.js passes `BUILDERS[id]().group`; world.js stays free of weapons.js so tests/world can load it alone). Returns `stations { wallBuys, perkMachines, boxes }` (id -> Group; boxes: `{ chest, lid, outline }`) and `updateBox({ spotId, state })` (chest at the active spot, base outline elsewhere, lid open while rolling / ready; the last state is re-applied after `setMap`). Wall plaque = wooden board + painted weapon silhouette (ONE flat dark material) + name / price canvas strip; perk machine = colour-coded cabinet with a static emissive sign (`MeshLambertMaterial.emissive`); chest = wood + bands + hinged lid. **Zero lights, zero additive meshes, no colliders**; everything is owned by the arena and disposed with it. Side fix: the pad texture / materials are now only created for maps that have pads (the Outpost leaked 4 never-attached resources per rebuild).
++- `public/js/main.js`: `myPerks`, `boxSt`, `reloadMul()`, `setPerks / renderPerks / setBox`, handlers `perks` and `boxState`, `init` / `roundStart` apply `box`, `respawn` clears perks. `nearestStation()` + the E prompts live INSIDE the `let promptTarget .. function switchTo` region (tests/zombies-doors slices it): `Buy <Weapon> ($500)` / `Refill Ammo ($250)`, `Buy <Perk> ($cost)` (none once owned), `Buy Mystery Box $950` / `Rolling...` / `Take <Weapon>` / `Mystery Box in use`; red tint when unaffordable. `E` sends `buyWall { id }`, `buyPerk { id }`, `useBox`, `claimBox` (`promptTarget.k` = `wall | perk | box`; `mode` buy / take / wait). Sounds: the first `points` drop within 1 s of my E press plays `SFX.buy()` (wall / perk) or `SFX.crate()` (box roll); `SFX.crate()` also when my box becomes ready. `inv { keepState }` cancels a moot local reload after a refill.
++- `public/index.html`: `#perks` badge row above the bars (`.perk` pills tinted with the perk colour).
++
++### Protocol additions (Phase 9C)
++Client -> server: `buyWall { id }`, `buyPerk { id }`, `useBox`, `claimBox`. Server -> client: `perks { perks[], maxHp, maxSlots }` (buyer / death / round start), `boxState { spotId, state, ownerId, weaponId (only when ready), readyAt, expiresAt, rolls }` (broadcast), `box` on `init` + `roundStart`, `perks` on `init` (Zombies only).
++
++### Tests
++Suite 12 **zombies-stations** (real server + vm): data / layout, wall buy + ammo refill + slot replacement + validation, jugg / speed (reload 1000 -> 500 ms) / mule, loss on death and on round start, box roll -> ready -> claim, ownership, expiry without refund, relocation after 6 claims, reset on round start, late-join init, ignored outside Zombies, client prompts / badges / source invariants. **world** gained the station mesh checks (counts, no colliders, no lights, one silhouette material, `updateBox`, flat resource count over map switches). No existing assertion changed. **No browser playtest yet**: check plaque / silhouette scale and orientation, cabinet + chest proportions and facing, lid angle, badge placement, and the Speed Cola reload bar by eye.
++Gotcha: the Phase 4 HUD block and the doors prompt region are sliced into vm tests; new code in them must only touch globals that exist in those contexts before a station is in reach (see `nearestStation`).
++
+ ## 5. Protocol (server <-> client)
++Phase 9C additions: client->server `buyWall{id}`, `buyPerk{id}`, `useBox`, `claimBox`; server->client `perks{perks,maxHp,maxSlots}`, `boxState{...}`, `box` on init / roundStart (see 4h).
+ Phase 9B additions: client->server `buyDoor{id}`; server->client `doorOpened{id,by}`, `openDoors[]` on init / roundStart (see 4g).
+ Phase 9A additions: server->client `points{id,points}` and Zombies fields on init / respawn / scores / roundInfo (see 4f).
+ Phase 8 additions: client->server `voteMode{id}`; server->client `teamScores{red,blue}`, `myModeVote(id)`, `team` on init.players/playerJoined/scores rows, `mapVotes` carries mode fields (see 4d).
+@@ -271,6 +308,7 @@
+ Phase 6 additions to existing suites: **server-rounds** asserts champion null at start, set to the round-1 winner in roundEnd / scores / snapshot / late-join init / playerJoined, kept into round 2, transferred to the round-2 winner, cleared when the champion leaves, and null after a draw (the stub socket.io now stores the latest volatile snapshot in `io.lastSnapshot`); **hud** asserts the `#rchamp` badge (shown on a win, hidden on a draw), the podium badge only on 1st place, and `applyChampion` logic (extracted from main.js into a vm).
+ 3. **rig**: builds all 16 WeaponRigs against stub three, runs draw/fire/reload animation ticks and checks muzzle/eject/trim/mag and casing type (sniper = 'rifle').
+ 10. **zombies-core** (Phase 9A, see 4f): Zombies foundation on the real server (`BF_TEST=1` hook) + Zombies HUD vm + first-person wiring source checks.
++11. **zombies-doors** (Phase 9B, see 4g) and 12. **zombies-stations** (Phase 9C, see 4h).
+ Also: `node --check` on every .js file in server/, shared/, public/js/, tests/.
+ **NOT done (no browser/GPU in the build environment): a real browser playtest of Phase 4.** Unverified by eye: SMG/sniper model proportions and how they sit in the character's hands, scope overlay look, scoped camera feel, compass legibility, podium styling, banner animation. Do this first (section 8).
+ 
+--- a/server/index.js
++++ b/server/index.js
+@@ -9,7 +9,7 @@
+ import {
+   getStats, reloadTime, spreadDeg, spreadDir, damageAtRange, startingLoadout, newWeaponInstance, WEAPONS,
+   RARITY_ORDER, LOOT, CONSUMABLES, rollRarity, rollWeaponId, rollConsumable, MATCH, STREAK_LABELS,
+-  MODES, MODE_ORDER, MODE_LIST, DEFAULT_MODE, isModeId, modeKillLimit, TEAMS, TEAM_IDS, GUNGAME_LADDER, ZOMBIES,
++  MODES, MODE_ORDER, MODE_LIST, DEFAULT_MODE, isModeId, modeKillLimit, TEAMS, TEAM_IDS, GUNGAME_LADDER, ZOMBIES, PERKS, MYSTERY_BOX, STATION_REACH, WEAPON_IDS,
+ } from '../shared/weapons.js';
+ 
+ const __dirname = path.dirname(fileURLToPath(import.meta.url));
+@@ -162,8 +162,10 @@
+ }
+ 
+ // Phase 9A: perks decide the inventory size (Mule Kick = 3 slots, otherwise 2). Perks are lost on every life reset / round start.
++// Phase 9C: perk ids are the PERKS keys (jugg / speed / mule); 'mulekick' is the 9A spelling and still counts as Mule Kick.
+ function applyPerks(p) {
+-  p.maxSlots = p.perks.has('mulekick') ? ZOMBIES.muleKickSlots : ZOMBIES.baseSlots;
++  p.maxSlots = (p.perks.has('mule') || p.perks.has('mulekick')) ? PERKS.mule.slots : ZOMBIES.baseSlots;
++  p.maxHp = p.perks.has('jugg') ? PERKS.jugg.maxHp : MAX_HP;
+ }
+ function resetLife(p) {
+   p.perks = new Set(); p.maxHp = MAX_HP; applyPerks(p);
+@@ -213,6 +215,117 @@
+   io.emit('scores', scoreboard());
+ }
+ 
++// ---------------- Phase 9C: wall buys, perk machines, Mystery Box (Zombies) ----------------
++const sendPerks = (p) => io.to(p.id).emit('perks', { perks: [...p.perks], maxHp: p.maxHp, maxSlots: p.maxSlots });
++const stationNear = (p, st) => dist2(p, st) < STATION_REACH && Math.abs(p.state.y - (st.y || 0)) < 3;
++const canUseStation = (p) => zm() && !p.dead && isLive();
++// Put a Common weapon into the first empty slot, else over the weapon in hand. Switches to it (like a pickup) and tells everybody.
++function giveWeapon(p, weaponId) {
++  let i = p.weapons.findIndex((w) => !w);
++  if (i < 0) i = p.slot;
++  cancelBurst(p);
++  p.weapons[i] = newWeaponInstance(weaponId, 'common');
++  p.slot = i; p.reloadEnd = 0; p.burst = 0; p.revFrom = now();
++  p.nextFire = Math.max(p.nextFire, now() + getStats(weaponId, 'common').draw * 1000);
++  sendInventory(p);
++}
++// Wall buy: the weapon costs `cost`; owning it already turns the plaque into an ammo refill for `ammoCost` (mag + reserve back to full).
++function buyWall(p, d) {
++  if (!canUseStation(p) || !d) return;
++  const wb = (curMap().wallBuys || []).find((q) => q.id === d.id);
++  if (!wb || !stationNear(p, wb)) return;
++  const slot = p.weapons.findIndex((w) => w && w.id === wb.weaponId);
++  if (slot >= 0) {
++    const w = p.weapons[slot], full = getStats(w.id, w.rarity).mag;
++    if (w.mag >= full && w.reserve >= WEAPONS[w.id].reserve) { io.to(p.id).emit('toast', 'Ammo already full'); return; }
++    if (p.points < wb.ammoCost) { io.to(p.id).emit('toast', 'Not enough points'); return; }
++    addPoints(p, -wb.ammoCost);
++    w.mag = full; w.reserve = WEAPONS[w.id].reserve;
++    if (p.reloadEnd && p.reloadSlot === slot) p.reloadEnd = 0;            // an unfinished reload of that gun is moot
++    io.to(p.id).emit('inv', { weapons: weaponInfo(p), slot: p.slot, keepState: true });
++    io.to(p.id).emit('toast', `${getStats(w.id).name} ammo refilled (-$${wb.ammoCost})`);
++  } else {
++    if (p.points < wb.cost) { io.to(p.id).emit('toast', 'Not enough points'); return; }
++    addPoints(p, -wb.cost);
++    giveWeapon(p, wb.weaponId);
++    io.to(p.id).emit('toast', `Bought ${getStats(wb.weaponId).name} (-$${wb.cost})`);
++  }
++  io.emit('scores', scoreboard());
++}
++// Perk machine: one of each per life. Everything is lost again on death (eliminate) and at every round start (resetLife).
++function buyPerk(p, d) {
++  if (!canUseStation(p) || !d) return;
++  const pm = (curMap().perkMachines || []).find((q) => q.id === d.id), perk = pm && PERKS[pm.perkId];
++  if (!perk || !stationNear(p, pm)) return;
++  if (p.perks.has(perk.id)) { io.to(p.id).emit('toast', `${perk.name} already owned`); return; }
++  if (p.points < perk.cost) { io.to(p.id).emit('toast', 'Not enough points'); return; }
++  addPoints(p, -perk.cost);
++  p.perks.add(perk.id);
++  applyPerks(p);                                                          // maxSlots / maxHp from the perk set
++  if (perk.id === 'jugg') p.hp = p.maxHp;                                 // Juggernog also fills the bigger health bar
++  if (perk.id === 'mule') while (p.weapons.length < p.maxSlots) p.weapons.push(null);
++  sendPerks(p);
++  sendInventory(p);
++  io.to(p.id).emit('vitals', { hp: Math.floor(p.hp), shield: p.shield });
++  io.to(p.id).emit('toast', `${perk.name} (-$${perk.cost})`);
++  io.emit('scores', scoreboard());
++}
++// Perks (and the Mule Kick slot) are lost when a player goes down.
++function clearPerks(p) {
++  p.perks = new Set(); applyPerks(p);
++  if (p.hp > p.maxHp) p.hp = p.maxHp;
++  if (p.weapons.length > p.maxSlots) { p.weapons.length = p.maxSlots; if (p.slot >= p.maxSlots) p.slot = 0; }
++  if (p.reloadEnd && p.reloadSlot >= p.maxSlots) p.reloadEnd = 0;
++  sendPerks(p); sendInventory(p);
++}
++
++// Mystery Box. One chest, active at boxSpots[box.spotId]. idle -> rolling (rollMs, paid) -> ready (claimWindowMs, only the buyer) -> idle.
++// The weapon is only revealed once it is `ready` (a rolling box broadcasts weaponId: null). After `maxRolls` claimed rolls it hops to another spot.
++const newBoxState = () => ({ spotId: 0, state: 'idle', ownerId: null, weaponId: null, readyAt: 0, expiresAt: 0, rolls: 0, maxRolls: 6 });
++const box = newBoxState();                                                // mutated in place (the test hook holds this reference)
++const boxSpot = () => (curMap().boxSpots || [])[box.spotId] || null;
++const boxInfo = () => ({ spotId: box.spotId, state: box.state, ownerId: box.ownerId, weaponId: box.state === 'ready' ? box.weaponId : null, readyAt: box.readyAt, expiresAt: box.expiresAt, rolls: box.rolls });
++const sendBox = () => io.emit('boxState', boxInfo());
++function resetBox() { Object.assign(box, newBoxState()); }
++function useBox(p) {
++  if (!canUseStation(p) || box.state !== 'idle') return;
++  const spot = boxSpot();
++  if (!spot || !stationNear(p, spot)) return;
++  if (p.points < MYSTERY_BOX.cost) { io.to(p.id).emit('toast', 'Not enough points'); return; }
++  addPoints(p, -MYSTERY_BOX.cost);
++  const pool = WEAPON_IDS.filter((id) => id !== 'pistol');
++  box.state = 'rolling'; box.ownerId = p.id; box.readyAt = now() + MYSTERY_BOX.rollMs; box.expiresAt = 0;
++  box.weaponId = pool[Math.floor(Math.random() * pool.length)];
++  sendBox();
++  io.emit('scores', scoreboard());
++}
++function claimBox(p) {
++  if (!canUseStation(p) || box.state !== 'ready' || box.ownerId !== p.id) return;
++  const spot = boxSpot();
++  if (!spot || !stationNear(p, spot)) return;
++  const wid = box.weaponId;
++  giveWeapon(p, wid);
++  io.to(p.id).emit('toast', `Took ${getStats(wid).name}`);
++  box.rolls++;
++  if (box.rolls >= box.maxRolls) {                                        // the chest hops to a different spot
++    const others = (curMap().boxSpots || []).map((_, i) => i).filter((i) => i !== box.spotId);
++    if (others.length) box.spotId = others[Math.floor(Math.random() * others.length)];
++    box.rolls = 0;
++    io.emit('toast', 'Mystery Box moved!');
++  }
++  box.state = 'idle'; box.ownerId = null; box.weaponId = null; box.readyAt = box.expiresAt = 0;
++  sendBox();
++}
++function boxTick(t) {
++  if (box.state === 'idle') return;
++  const ownerGone = !players.has(box.ownerId);
++  if (box.state === 'rolling' && ownerGone) { box.state = 'idle'; box.ownerId = null; box.weaponId = null; box.readyAt = 0; sendBox(); return; }
++  if (box.state === 'rolling' && t >= box.readyAt) { box.state = 'ready'; box.expiresAt = t + MYSTERY_BOX.claimWindowMs; sendBox(); return; }
++  if (box.state === 'ready' && (t >= box.expiresAt || ownerGone || players.get(box.ownerId).dead)) {   // unclaimed: the box closes, no refund
++    box.state = 'idle'; box.ownerId = null; box.weaponId = null; box.readyAt = box.expiresAt = 0; sendBox();
++  }
++}
++
+ function teleport(p, s, socket) {
+   p.epoch++;
+   p.lastT = now();
+@@ -424,6 +537,7 @@
+   const modeChanged = match.mode !== lastMode;
+   match.teamScore = { red: 0, blue: 0 }; match.wave = 1;
+   match.openDoors.clear(); setOpenDoors(match.openDoors);                // Phase 9B: every door relocks
++  resetBox();                                                            // Phase 9C: the Mystery Box is back at spot 0, idle
+   match.n++; match.phase = 'live'; match.endsAt = now() + MATCH.roundMs; match.intermissionEnds = 0; match.result = null;
+   for (const l of [...loot.values()]) removeLoot(l);                     // clear old floor loot (each client gets lootGone)
+   projectiles.length = 0;                                                // in-flight grenades / rockets never carry over (clients drop theirs on roundStart)
+@@ -448,9 +562,9 @@
+   }
+   // roundStart (with mapId + the new crate list) goes out BEFORE the per-player respawns, so a client has already switched to the new
+   // arena when it is teleported onto the new map's spawn point.
+-  io.emit('roundStart', { ...roundInfo(), crates: crateList(), openDoors: [...match.openDoors] });
++  io.emit('roundStart', { ...roundInfo(), crates: crateList(), openDoors: [...match.openDoors], ...(zm() ? { box: boxInfo() } : {}) });
+   for (const p of players.values()) sendRespawn(p);
+-  if (zm()) for (const p of players.values()) sendPoints(p);
++  if (zm()) for (const p of players.values()) { sendPoints(p); sendPerks(p); }       // resetLife already cleared the perks; tell the clients (HUD badges)
+   io.emit('scores', scoreboard());
+   io.emit('teamScores', { ...match.teamScore });
+   console.log(`# round ${match.n} started on ${match.mapId}${switched ? ' (map changed)' : ''} mode ${match.mode}${modeChanged ? ' (mode changed)' : ''} (${players.size} players)`);
+@@ -496,6 +610,7 @@
+   const tk = now();
+   victim.dead = true;
+   victim.deaths++;
++  if (zm()) clearPerks(victim);                                          // Phase 9C: perks are lost when you go down
+ 
+   let assist = null;
+   const totals = new Map();
+@@ -816,7 +931,7 @@
+       crates: crateList(),
+       loot: [...loot.values()].map(lootInfo),
+       round: roundInfo(), champion: currentChampionId, mapId: match.mapId, openDoors: [...match.openDoors],
+-      ...(zm() ? { points: p.points, maxHp: p.maxHp, maxSlots: p.maxSlots } : {}),
++      ...(zm() ? { points: p.points, maxHp: p.maxHp, maxSlots: p.maxSlots, perks: [...p.perks], box: boxInfo() } : {}),
+     });
+     socket.broadcast.emit('playerJoined', publicInfo(p));
+     if (zm()) sendPoints(p);                                              // Phase 9A: everybody (incl. the joiner, after init) learns the new player's points
+@@ -850,6 +965,10 @@
+ 
+   socket.on('interact', (d) => { const p = players.get(socket.id); if (p) interact(p, d); });
+   socket.on('buyDoor', (d) => { const p = players.get(socket.id); if (p) buyDoor(p, d); });
++  socket.on('buyWall', (d) => { const p = players.get(socket.id); if (p) buyWall(p, d); });      // Phase 9C
++  socket.on('buyPerk', (d) => { const p = players.get(socket.id); if (p) buyPerk(p, d); });
++  socket.on('useBox', () => { const p = players.get(socket.id); if (p) useBox(p); });
++  socket.on('claimBox', () => { const p = players.get(socket.id); if (p) claimBox(p); });
+   socket.on('useHeal', () => { const p = players.get(socket.id); if (p) useHeal(p); });
+   socket.on('dropWeapon', () => { const p = players.get(socket.id); if (p) dropCurrent(p); });
+   socket.on('throwGrenade', (d) => { const p = players.get(socket.id); if (p) throwGrenade(p, d); });
+@@ -936,7 +1055,7 @@
+     const st = getStats(W.id, W.rarity);
+     if (W.mag >= st.mag || W.reserve <= 0) return;
+     cancelBurst(p);
+-    p.reloadEnd = now() + reloadTime(st, W.mag) * 1000;
++    p.reloadEnd = now() + reloadTime(st, W.mag) * 1000 * (p.perks.has('speed') ? PERKS.speed.reloadMul : 1);    // Speed Cola
+     p.reloadSlot = p.slot;
+     socket.broadcast.emit('reloadStart', { id: p.id });
+   });
+@@ -1009,6 +1128,7 @@
+     else if (t >= match.endsAt) endRound('time');
+   } else if (t >= match.intermissionEnds) startRound();
+   lootTick(t);
++  boxTick(t);                                                            // Phase 9C: Mystery Box roll / claim window
+   stepProjectiles(t);
+   if ((scoreAcc += 1000 / TICK_RATE) >= 1000) { scoreAcc = 0; io.emit('scores', scoreboard()); }
+ 
+@@ -1025,6 +1145,6 @@
+ 
+ // Test hook (tests/zombies-core.test.mjs): Phase 9A has no zombies yet, so nothing in the game can hurt / down a player or award points. With BF_TEST=1 the
+ // suite reaches the real server state + functions through this handle (never set in production; no network surface).
+-if (process.env.BF_TEST === '1') globalThis.__bfTest = { players, match, applyDamage, eliminate, addPoints, sendPoints, applyPerks, resetLife };
++if (process.env.BF_TEST === '1') globalThis.__bfTest = { players, match, applyDamage, eliminate, addPoints, sendPoints, applyPerks, resetLife, box };
+ 
+ server.listen(PORT, () => console.log(`Blockfire running → http://localhost:${PORT}`));
+--- a/shared/map.js
++++ b/shared/map.js
+@@ -241,7 +241,7 @@
+ 
+ 
+   return {
+-    id: 'compound', name: 'Compound', BOUNDS, boxes, ramps, pads, spawns, lootCrates, doors: [],
++    id: 'compound', name: 'Compound', BOUNDS, boxes, ramps, pads, spawns, lootCrates, doors: [], wallBuys: [], perkMachines: [], boxSpots: [],
+     corridor: { x: 50, z0: -20, z1: 0 },     // always-empty strip used by the scripted tests (stand at x = 50, z in [-20, 0])
+     symmetric: false, theme: { ground: '#ffffff' },
+   };
+@@ -349,7 +349,7 @@
+ 
+   // ---- jump pads / spawns are mirrored by pad() / spawn() above ----
+   return {
+-    id: 'symmetry', name: 'Twin Bridges', BOUNDS, boxes, ramps, pads, spawns, doors: [],
++    id: 'symmetry', name: 'Twin Bridges', BOUNDS, boxes, ramps, pads, spawns, doors: [], wallBuys: [], perkMachines: [], boxSpots: [],
+     lootCrates: lootCrates.map((c, id) => ({ id, ...c })),
+     corridor: { x: 50, z0: -20, z1: 20 },
+     symmetric: true, theme: { ground: '#c4ccd4' },
+@@ -425,8 +425,32 @@
+ 
+   const spawns = [-9, -3, 3, 9].map((x) => ({ x, y: 0, z: 64 }));                      // yaw 0 faces -z: toward the monument
+ 
++  // ---- Phase 9C: stations (Zombies). Plain data, no colliders: they sit flush against a wall (or against the cabinet's back plate) and never
++  // change the layout rules above. `yaw` = three.js rotation.y of the station mesh: its FRONT normal is (sin yaw, cos yaw) in (x, z), so yaw 0 faces +z,
++  // PI/2 faces +x, PI faces -z, -PI/2 faces -x. `y` is the floor height; the plaque / lid / sign are drawn above it by the client.
++  // Players use a station from < 3.2 m (STATION_REACH); the spot 1.6 m in front of each one is free floor and reachable once the doors are open (tested).
++  const H = Math.PI / 2;
++  const wallBuys = [
++    { id: 'W0', x: -14, y: 0, z: 1.05, yaw: 0, weaponId: 'shotgun', cost: 500, ammoCost: 250, zone: 0 },        // courtyard, south face of the z = 0 wall
++    { id: 'W1', x: 14, y: 0, z: 1.05, yaw: 0, weaponId: 'smg', cost: 750, ammoCost: 375, zone: 0 },
++    { id: 'W2', x: 29.05, y: 0, z: 20, yaw: H, weaponId: 'burst_ar', cost: 1000, ammoCost: 500, zone: 1 },      // East Wing, east face of the x = 28 wall
++    { id: 'W3', x: 74.95, y: 0, z: 0, yaw: -H, weaponId: 'ar', cost: 1250, ammoCost: 625, zone: 1 },            // East Wing, inner face of the east boundary wall
++    { id: 'W4', x: -29.05, y: 0, z: 20, yaw: -H, weaponId: 'auto_shotgun', cost: 1400, ammoCost: 700, zone: 2 }, // West Wing, west face of the x = -28 wall
++  ];
++  const perkMachines = [
++    { id: 'P0', perkId: 'jugg', x: 74.45, y: 0, z: 20, yaw: -H, zone: 1 },
++    { id: 'P1', perkId: 'speed', x: -74.45, y: 0, z: 20, yaw: H, zone: 2 },
++    { id: 'P2', perkId: 'mule', x: 0, y: 0, z: -74.45, yaw: 0, zone: 3 },
++  ];
++  const boxSpots = [                                                                                            // spot 0 is active at round start (the server relocates it)
++    { id: 0, x: -26.4, y: 0, z: 60, yaw: H, zone: 0 },
++    { id: 1, x: 29.6, y: 0, z: 56, yaw: H, zone: 1 },
++    { id: 2, x: -29.6, y: 0, z: -56, yaw: -H, zone: 2 },
++    { id: 3, x: 26.4, y: 0, z: -66, yaw: -H, zone: 3 },
++  ];
++
+   return {
+-    id: 'outpost', name: 'Outpost', BOUNDS, zombiesOnly: true, boxes, ramps, pads: [], spawns, lootCrates: [], doors,
++    id: 'outpost', name: 'Outpost', BOUNDS, zombiesOnly: true, boxes, ramps, pads: [], spawns, lootCrates: [], doors, wallBuys, perkMachines, boxSpots,
+     corridor: { x: 20, z0: 10, z1: 35 },
+     symmetric: false, theme: { ground: '#b9b0a0' },
+   };
+--- a/shared/weapons.js
++++ b/shared/weapons.js
+@@ -274,6 +274,16 @@
+ export const MODE_LIST = MODE_ORDER.map((id) => ({ id, name: MODES[id].name }));
+ // Phase 9A: Zombies PvE. Points economy + passive healing + inventory size (no shields, no PvP damage, no crates / drops in this mode).
+ export const ZOMBIES = { startPoints: 500, hitPoints: 10, killPoints: 60, headKillPoints: 100, regenDelayMs: 4000, regenRate: 25, baseSlots: 2, muleKickSlots: 3 };
++// Phase 9C: Zombies stations. Perks (bought at perk machines, lost on death / round start) and the Mystery Box (weapon gambling).
++//  jugg: max HP 250 | speed: reload duration x0.5 | mule: 3 weapon slots. `movesAfterRolls` is reserved (the server relocates the box after
++//  `box.maxRolls` claimed rolls, see server/index.js).
++export const PERKS = {
++  jugg: { id: 'jugg', name: 'Juggernog', cost: 2500, color: '#ef4444', maxHp: 250 },
++  speed: { id: 'speed', name: 'Speed Cola', cost: 3000, color: '#22c55e', reloadMul: 0.5 },
++  mule: { id: 'mule', name: 'Mule Kick', cost: 4000, color: '#eab308', slots: 3 },
++};
++export const MYSTERY_BOX = { cost: 950, rollMs: 3200, claimWindowMs: 8000, movesAfterRolls: [5, 9] };
++export const STATION_REACH = 3.2;      // metres: wall buys, perk machines and the Mystery Box (server check + client prompt)
+ export const DEFAULT_MODE = 'ffa';
+ export const isModeId = (id) => typeof id === 'string' && Object.prototype.hasOwnProperty.call(MODES, id);
+ export const TEAMS = { red: { id: 'red', name: 'Red', color: '#b5533c' }, blue: { id: 'blue', name: 'Blue', color: '#3c6eb5' } };
+--- a/public/js/main.js
++++ b/public/js/main.js
+@@ -2,11 +2,11 @@
+ import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
+ import { C, createPlayerState, stepPlayer } from '/shared/movement.js';
+ import { traceShot, resolveOrigin } from '/shared/combat.js';
+-import { getStats, reloadTime, spreadDeg, spreadDir, recoilKick, RARITY, ADS, CONSUMABLES, tracerColor, MATCH, TEAMS, WEAPONS } from '/shared/weapons.js';
++import { getStats, reloadTime, spreadDeg, spreadDir, recoilKick, RARITY, ADS, CONSUMABLES, tracerColor, MATCH, TEAMS, WEAPONS, PERKS, MYSTERY_BOX } from '/shared/weapons.js';
+ import { buildWorld } from './world.js';
+ import { setActiveMap, getMap, setOpenDoors, getOpenDoors, doorDistance, DEFAULT_MAP_ID } from '/shared/map.js';
+ import { createCharacter } from './character.js';
+-import { WeaponRig, FX } from './weapons.js';
++import { WeaponRig, FX, BUILDERS } from './weapons.js';
+ import { SFX } from './audio.js';
+ import { Loot } from './loot.js';
+ import { settings } from './settings.js';
+@@ -25,7 +25,7 @@
+ 
+ const scene = new THREE.Scene();
+ const camera = new THREE.PerspectiveCamera(75, innerWidth / innerHeight, 0.1, 700);
+-const world = buildWorld(scene);                        // Phase 7: starts on the default map; applyMap() swaps arenas between rounds
++const world = buildWorld(scene, undefined, { weaponModel: (id) => (BUILDERS[id] ? BUILDERS[id]().group : null) });   // Phase 9C: wall-buy silhouettes reuse the rig models. Phase 7: starts on the default map; applyMap() swaps arenas between rounds
+ const { colliders, update: updateWorld } = world;      // `colliders` is refilled in place by world.setMap, so this reference stays valid
+ // Soft environment reflections so the metallic weapon meshes read as metal (Lambert world/characters are unaffected).
+ const pmrem = new THREE.PMREMGenerator(renderer);
+@@ -54,6 +54,10 @@
+ let myChar = null;
+ const SENS = 0.0022;
+ const rc = { p: 0, y: 0 }, rcT = { p: 0, y: 0 };   // view recoil: displayed / target offsets (radians)
++let myPerks = [];                                    // Phase 9C: perk ids I own (server-authoritative, `perks` event); lost on death / round start
++let boxSt = { spotId: 0, state: 'idle', ownerId: null, weaponId: null };   // Phase 9C: Mystery Box state (`boxState` event)
++let stationBuy = { t: 0, kind: '' };                 // last E purchase request: the points drop that follows plays its sound
++const reloadMul = () => (myPerks.includes('speed') ? PERKS.speed.reloadMul : 1);   // Speed Cola: server and client use the same factor
+ let hp = 100, maxHp = 100, shield = 50, dead = false, deathUntil = 0, deathAngle = 0, deathPos = { x: 0, y: 0, z: 0 };
+ 
+ // Inventory (server is authoritative; client predicts ammo/reload for responsiveness)
+@@ -262,7 +266,7 @@
+   buildHotbar(); updateHud();
+ }
+ 
+-socket.on('init', ({ id, spawn, players, weapons, slot: s, hp: h, shield: sh, heal, grenades: g0, serverTime, crates, loot: lootList, round: rinfo, champion, mapId: mapId0, points: pts0, maxHp: mhp0, openDoors }) => {
++socket.on('init', ({ id, spawn, players, weapons, slot: s, hp: h, shield: sh, heal, grenades: g0, serverTime, crates, loot: lootList, round: rinfo, champion, mapId: mapId0, points: pts0, maxHp: mhp0, openDoors, perks: perks0, box: box0 }) => {
+   myId = id;
+   healSlot = heal || null; grenades = g0 | 0;
+   const mine = players.find((p) => p.id === id);
+@@ -273,6 +277,7 @@
+   prev = { x: me.x, y: me.y, z: me.z };
+   applyMap(mapId0 ?? rinfo?.mapId);                                  // Phase 7: build the server's current arena before anything is placed in it
+   syncDoors(openDoors);                                              // Phase 9B
++  setBox(box0); setPerks(perks0 || []);                              // Phase 9C
+   teamById.clear(); players.forEach((p) => teamById.set(p.id, p.team ?? null));
+   players.forEach(addRemote);
+   applyChampion(champion ?? rinfo?.champion ?? null);
+@@ -453,7 +458,10 @@
+ socket.on('inv', ({ weapons, slot: s, keepState }) => {
+   const prevSlot = slot;
+   inv = weapons; slot = s;
+-  if (keepState) { buildHotbar(); updateHud(); return; }           // ammo-pack refill: nothing else changes
++  if (keepState) {                                                 // ammo refill (pack / wall buy): nothing else changes
++    const cw = inv[slot]; if (reloadEnd && cw && cw.mag >= wstats(cw).mag) { reloadEnd = 0; myChar.cancelReload(); }
++    buildHotbar(); updateHud(); return;
++  }
+   reloadEnd = 0; burst = 0; shotIdx = 0; burstLeft = 0; burstNextAt = 0; revK = 0; revHeldMs = 0; myChar.cancelReload();
+   const w = inv[slot];
+   if (w) { myChar.setWeapon(w.id, w.rarity, wstats(w).draw); nextFire = Math.max(nextFire, performance.now() + wstats(w).draw * 1000); if (slot !== prevSlot) SFX.pickup(); }
+@@ -461,7 +469,11 @@
+   buildHotbar(); updateHud();
+ });
+ socket.on('vitals', ({ hp: h, shield: s }) => { hp = h; shield = s; updateHud(); });
+-socket.on('points', ({ id, points }) => { pointsById.set(id, points | 0); if (isZm() && id === myId) updateLeader(); });     // Phase 9A
++socket.on('points', ({ id, points }) => {                               // Phase 9A
++  const before = pointsById.get(id) | 0;
++  pointsById.set(id, points | 0); if (isZm() && id === myId) updateLeader();
++  if (id === myId && points < before && performance.now() - stationBuy.t < 1000) { stationBuy.t = 0; if (stationBuy.kind === 'box') SFX.crate(); else SFX.buy(); }   // Phase 9C: the server accepted my purchase
++});
+ socket.on('heal', ({ heal }) => { healSlot = heal; buildHotbar(); });
+ socket.on('doorOpened', ({ id, by }) => {                              // Phase 9B
+   syncDoors([...getOpenDoors(), id]);
+@@ -470,6 +482,31 @@
+   SFX.buy(by === myId ? 1 : Math.max(0.2, 1 - doorDistance(door, me.x, me.z) / 80));
+   toast(by === myId ? `Door opened (-$${door.cost})` : `${remotes.get(by)?.name ?? 'A teammate'} opened a door`);
+ });
++// Phase 9C: perks + Mystery Box
++function renderPerks() {
++  const el = $('perks'); if (!el) return;
++  el.innerHTML = '';
++  for (const id of myPerks) {
++    const pk = PERKS[id]; if (!pk) continue;
++    const b = document.createElement('span'); b.className = 'perk'; b.style.borderColor = b.style.color = pk.color; b.title = pk.name;
++    b.textContent = pk.name; el.appendChild(b);
++  }
++  el.style.display = myPerks.length ? 'flex' : 'none';
++}
++function setPerks(list, mhp, mslots) {
++  myPerks = Array.isArray(list) ? [...list] : [];
++  if (mhp) maxHp = mhp; else if (!myPerks.includes('jugg')) maxHp = 100;
++  renderPerks();
++}
++function setBox(b) {
++  if (!b) return;
++  const prev = boxSt;
++  boxSt = { spotId: b.spotId | 0, state: b.state || 'idle', ownerId: b.ownerId ?? null, weaponId: b.weaponId ?? null };
++  world.updateBox(boxSt);
++  if (boxSt.ownerId === myId && prev.state !== 'ready' && boxSt.state === 'ready') SFX.crate();           // the box finished rolling: take your weapon
++}
++socket.on('perks', ({ perks, maxHp: mhp, maxSlots }) => { setPerks(perks, mhp, maxSlots); updateHud(); });
++socket.on('boxState', (b) => setBox(b));
+ socket.on('died', ({ byName, w, respawnIn, x, y, z }) => {
+   dead = true; mouseHeld = false; adsHeld = false; burstLeft = 0; burstNextAt = 0;
+   deathUntil = performance.now() + respawnIn; deathPos = { x, y, z }; deathAngle = yaw;
+@@ -483,6 +520,7 @@
+   if (pts !== undefined) pointsById.set(myId, pts | 0);
+   dead = false; hp = h; maxHp = mhp || 100; shield = s; healSlot = heal || null; grenades = g0 | 0; pitch = 0; rc.p = rc.y = rcT.p = rcT.y = 0;
+   myChar.setDead(false);
++  setPerks([]);                                                      // Phase 9C: perks never survive a respawn / round start
+   applyLoadout(weapons, sl);
+   if (myChar.weaponRig) myChar.weaponRig.draw(0.4);
+   if (vm.cur) vm.cur.draw(0.4);
+@@ -496,6 +534,7 @@
+   const switched = applyMap(info.mapId);                             // Phase 7: new arena? (sent before the respawn teleport)
+   if (switched && info.crates) info.crates.forEach((c) => loot.addCrate(c));
+   syncDoors(info.openDoors);                                         // Phase 9B: relock (also when the map did not change)
++  setBox(info.box);                                                  // Phase 9C: the box is back at spot 0 (perks are cleared by the `perks` event that follows)
+   myMapVote = null; myModeVote = null;
+   applyRound(info); applyChampion(info.champion); applyTeams();                 // Phase 8: the new round may be TDM (or FFA again)
+   buildHotbar(); updateHud();                                                    // Phase 9A: ... or Zombies (no shield bar / heal slot)
+@@ -528,7 +567,7 @@
+   const w = inv[slot]; if (!w) return;
+   const st = wstats(w);
+   if (w.mag >= st.mag || w.reserve <= 0) return;
+-  const dur = reloadTime(st, w.mag);
++  const dur = reloadTime(st, w.mag) * reloadMul();                  // Phase 9C: Speed Cola halves it (the server applies the same factor)
+   burstLeft = 0; burstNextAt = 0; revK = 0; revHeldMs = 0;
+   reloadEnd = performance.now() + dur * 1000 + 60;   // small margin: server finishes ~half an RTT later than we do
+   myChar.reload(dur);
+@@ -550,6 +589,12 @@
+ function interact() {
+   if (!promptTarget) return;
+   if (promptTarget.k === 'door') socket.emit('buyDoor', { id: promptTarget.id });   // Phase 9B: server validates reach + points
++  else if (promptTarget.k === 'wall') { stationBuy = { t: performance.now(), kind: 'wall' }; socket.emit('buyWall', { id: promptTarget.id }); }   // Phase 9C
++  else if (promptTarget.k === 'perk') { stationBuy = { t: performance.now(), kind: 'perk' }; socket.emit('buyPerk', { id: promptTarget.id }); }
++  else if (promptTarget.k === 'box') {
++    if (promptTarget.mode === 'buy') { stationBuy = { t: performance.now(), kind: 'box' }; socket.emit('useBox'); }
++    else if (promptTarget.mode === 'take') socket.emit('claimBox');
++  }
+   else socket.emit('interact', { k: promptTarget.k, id: promptTarget.id });
+ }
+ // Phase 9B: nearest closed door within reach (Zombies), or null.
+@@ -564,14 +609,46 @@
+   }
+   return best;
+ }
++// Phase 9C: nearest wall buy / perk machine / Mystery Box within STATION_REACH (same 3.2 m as the server check), or null. Owned perks give no prompt.
++const STATION_PROMPT_REACH = 3.2;                                       // = STATION_REACH of the server check
++function nearestStation() {
++  const M = getMap(mapId);
++  const near = (s) => Math.hypot(s.x - me.x, s.z - me.z) < STATION_PROMPT_REACH && Math.abs(me.y - (s.y || 0)) < 3;
++  for (const wb of M.wallBuys || []) {
++    if (!near(wb)) continue;
++    const owned = inv.some((w) => w && w.id === wb.weaponId);
++    return { k: 'wall', id: wb.id, owned, cost: owned ? wb.ammoCost : wb.cost, weaponId: wb.weaponId };
++  }
++  for (const pm of M.perkMachines || []) {
++    if (!near(pm) || myPerks.includes(pm.perkId)) continue;
++    return { k: 'perk', id: pm.id, perkId: pm.perkId, cost: PERKS[pm.perkId].cost };
++  }
++  const spot = (M.boxSpots || []).find(near);                              // (boxSt is only read once a chest spot is in reach)
++  if (spot && spot.id === boxSt.spotId) {
++    if (boxSt.state === 'idle') return { k: 'box', mode: 'buy', cost: MYSTERY_BOX.cost };
++    if (boxSt.state === 'ready' && boxSt.ownerId === myId) return { k: 'box', mode: 'take', weaponId: boxSt.weaponId };
++    return { k: 'box', mode: 'wait', state: boxSt.state };                // rolling (or somebody else's weapon): informational only
++  }
++  return null;
++}
+ function updatePrompt() {
+   const el = $('prompt');
+-  promptTarget = (dead || !roundLive() || isGg()) ? null : isZm() ? nearestDoor() : loot.nearest(me.x, me.y, me.z);
++  promptTarget = (dead || !roundLive() || isGg()) ? null : isZm() ? (nearestDoor() || nearestStation()) : loot.nearest(me.x, me.y, me.z);
+   if (!promptTarget) { el.style.display = 'none'; return; }
+   let html;
+   if (promptTarget.k === 'door') {
+     const text = `Open Door ($${promptTarget.cost})`;
+     html = `<b>E</b> ${myPoints() < promptTarget.cost ? `<span style="color:#ff5a4d">${text}</span>` : text}`;
++  } else if (promptTarget.k === 'wall') {
++    const nm = getStats(promptTarget.weaponId).name, text = promptTarget.owned ? `Refill Ammo ($${promptTarget.cost})` : `Buy ${nm} ($${promptTarget.cost})`;
++    html = `<b>E</b> ${myPoints() < promptTarget.cost ? `<span style="color:#ff5a4d">${text}</span>` : text}`;
++  } else if (promptTarget.k === 'perk') {
++    const pk = PERKS[promptTarget.perkId], text = `Buy ${pk.name} ($${pk.cost})`;
++    html = `<b>E</b> ${myPoints() < pk.cost ? `<span style="color:#ff5a4d">${text}</span>` : `<span style="color:${pk.color}">${text}</span>`}`;
++  } else if (promptTarget.k === 'box') {
++    if (promptTarget.mode === 'buy') { const text = `Buy Mystery Box $${MYSTERY_BOX.cost}`; html = `<b>E</b> ${myPoints() < MYSTERY_BOX.cost ? `<span style="color:#ff5a4d">${text}</span>` : text}`; }
++    else if (promptTarget.mode === 'take') html = `<b>E</b> Take ${getStats(promptTarget.weaponId).name}`;
++    else html = promptTarget.state === 'rolling' ? 'Rolling...' : 'Mystery Box in use';
+   } else if (promptTarget.k === 'crate') html = '<b>E</b> Open loot crate';
+   else if (promptTarget.data.kind === 'item') {
+     const c = CONSUMABLES[promptTarget.data.type];
+@@ -1199,7 +1276,7 @@
+       crossEls[0].style.left = `${-gap - 8}px`; crossEls[1].style.left = `${gap}px`;
+       crossEls[2].style.top = `${-gap - 8}px`; crossEls[3].style.top = `${gap}px`;
+       const rl = $('reload');
+-      if (reloadEnd && !dead) { rl.style.display = 'block'; const tot = reloadTime(st, 0) * 1000; $('reloadfill').style.width = `${Math.min(100, 100 - ((reloadEnd - now) / Math.max(tot, 1)) * 100)}%`; }
++      if (reloadEnd && !dead) { rl.style.display = 'block'; const tot = reloadTime(st, 0) * 1000 * reloadMul(); $('reloadfill').style.width = `${Math.min(100, 100 - ((reloadEnd - now) / Math.max(tot, 1)) * 100)}%`; }
+       else rl.style.display = 'none';
+     }
+ 
+--- a/public/js/world.js
++++ b/public/js/world.js
+@@ -1,5 +1,6 @@
+ import * as THREE from 'three';
+ import { getMap, DEFAULT_MAP_ID } from '/shared/map.js';
++import { WEAPONS, PERKS } from '/shared/weapons.js';
+ 
+ // ---------- procedural textures (canvas, no asset files) ----------
+ function canvasTex(size, draw, repeat = true) {
+@@ -58,7 +59,7 @@
+ // builds the ARENA (ground, boxes, ramps, jump pads) for one map into a single THREE.Group. setMap(id) removes that group, disposes
+ // every geometry / material / texture inside it and builds the next one, so switching maps every round never leaks GPU memory.
+ // `colliders` is one array that is cleared and refilled IN PLACE, so references held by main.js (camera raycasts) stay valid.
+-export function buildWorld(scene, mapId = DEFAULT_MAP_ID) {
++export function buildWorld(scene, mapId = DEFAULT_MAP_ID, opts = {}) {
+   const colliders = [];
+   const horizon = '#bcd6ee';
+   scene.fog = new THREE.Fog(horizon, 140, 420);
+@@ -97,6 +98,10 @@
+   // ---- the arena for one map ----
+   let arena = null, chev = null, padRings = [], curId = null;
+   const doorMeshes = new Map();   // Phase 9B: door id -> { mesh, edges } of the current arena
++  // Phase 9C: stations of the current arena. Everything is opaque Lambert (perk signs use a STATIC emissive colour): no lights, no additive meshes,
++  // no colliders (they stand flush against walls and never change the movement / camera layout). Disposed with the arena like everything else.
++  const stations = { wallBuys: new Map(), perkMachines: new Map(), boxes: new Map() };   // id -> Group (boxes: { chest, lid, outline })
++  let lastBox = { spotId: 0, state: 'idle' };
+ 
+   function disposeArena() {
+     if (!arena) return;
+@@ -108,6 +113,7 @@
+       for (const m of ms) { if (done.has(m)) continue; done.add(m); if (m.map && !done.has(m.map)) { done.add(m.map); m.map.dispose(); } m.dispose(); }
+     });
+     arena = null; chev = null; padRings = []; doorMeshes.clear(); colliders.length = 0;
++    stations.wallBuys.clear(); stations.perkMachines.clear(); stations.boxes.clear();
+   }
+ 
+   function buildArena(id) {
+@@ -182,9 +188,13 @@
+     }
+ 
+     // ---- jump pads: emissive scrolling chevrons + launch column ----
+-    chev = TEX.chevron(); chev.repeat.set(1, 1.5);
+-    const baseMat = new THREE.MeshStandardMaterial({ color: '#10242b', metalness: 0.6, roughness: 0.4 });
+-    const topMat = new THREE.MeshBasicMaterial({ map: chev }), ringMat = new THREE.MeshBasicMaterial({ color: '#c8fffb' });
++    // (the pad texture + materials are only created for maps that have pads: the Outpost has none, and an unused texture would never be disposed)
++    let baseMat, topMat, ringMat;
++    if (M.pads.length) {
++      chev = TEX.chevron(); chev.repeat.set(1, 1.5);
++      baseMat = new THREE.MeshStandardMaterial({ color: '#10242b', metalness: 0.6, roughness: 0.4 });
++      topMat = new THREE.MeshBasicMaterial({ map: chev }); ringMat = new THREE.MeshBasicMaterial({ color: '#c8fffb' });
++    }
+     for (const p of M.pads) {
+       const base = new THREE.Mesh(new THREE.CylinderGeometry(p.r + 0.15, p.r + 0.2, 0.14, 28), baseMat);
+       base.position.set(p.x, 0.07, p.z); add(base);
+@@ -194,10 +204,100 @@
+       ring.rotation.x = Math.PI / 2; ring.position.set(p.x, 0.2, p.z); add(ring); padRings.push(ring);
+     }
+ 
++    // ---- stations (Phase 9C) ----
++    buildStations(M, add);
++
+     scene.add(arena);
+     scene.updateMatrixWorld(true);
+   }
+ 
++  // A text label on a flat canvas texture (name + price). Owned by the arena (its material's map is disposed with it).
++  function labelTex(w, h, draw) {
++    const cv = document.createElement('canvas'); cv.width = w; cv.height = h;
++    draw(cv.getContext('2d'), w, h);
++    const t = new THREE.CanvasTexture(cv); t.colorSpace = THREE.SRGBColorSpace; return t;
++  }
++  function buildStations(M, add) {
++    const wallBuys = M.wallBuys || [], perkMachines = M.perkMachines || [], boxSpots = M.boxSpots || [];
++    if (!wallBuys.length && !perkMachines.length && !boxSpots.length) return;
++    const lineMat = new THREE.LineBasicMaterial({ color: '#d8c9a3', transparent: true, opacity: 0.55 });
++    const place = (g, st, y = 0) => { g.position.set(st.x, st.y + y, st.z); g.rotation.y = st.yaw; add(g); return g; };
++    const sil = opts.weaponModel ? new THREE.MeshLambertMaterial({ color: '#15171b' }) : null;   // flat dark weapon silhouette (the one shared material)
++
++    // ---- wall buys: wooden board + painted weapon silhouette + name / price strip ----
++    const boardMat = new THREE.MeshLambertMaterial({ color: '#b79a64' }), frameMat = new THREE.MeshLambertMaterial({ color: '#3a2a1a' });
++    for (const wb of wallBuys) {
++      const g = new THREE.Group(); g.name = 'wallbuy:' + wb.id;
++      const board = new THREE.Mesh(new THREE.BoxGeometry(2.5, 1.5, 0.1), boardMat); board.castShadow = board.receiveShadow = true; g.add(board);
++      for (const [w, h, x, y] of [[2.62, 0.08, 0, 0.79], [2.62, 0.08, 0, -0.79], [0.08, 1.5, 1.27, 0], [0.08, 1.5, -1.27, 0]]) { const f = new THREE.Mesh(new THREE.BoxGeometry(w, h, 0.14), frameMat); f.position.set(x, y, 0.01); g.add(f); }
++      const gun = opts.weaponModel && opts.weaponModel(wb.weaponId);                 // static procedural rig model (barrel -Z, origin at the grip)
++      if (gun) {
++        gun.traverse((o) => { if (o.material) o.material = sil; o.castShadow = false; });
++        gun.rotation.y = Math.PI / 2; gun.position.set(0.5, 0.2, 0.08); gun.scale.setScalar(1.15); g.add(gun);   // barrel along the board's -x, centred
++      }
++      const name = (WEAPONS[wb.weaponId] && WEAPONS[wb.weaponId].name) || wb.weaponId;
++      const tex = labelTex(512, 96, (c, w, h) => {
++        c.fillStyle = '#20150c'; c.fillRect(0, 0, w, h);
++        c.fillStyle = '#ffd36b'; c.font = 'bold 40px sans-serif'; c.textAlign = 'left'; c.textBaseline = 'middle'; c.fillText(String(name).toUpperCase(), 18, h * 0.5);
++        c.textAlign = 'right'; c.fillStyle = '#ffffff'; c.fillText('$' + wb.cost, w - 18, h * 0.32);
++        c.fillStyle = '#b9c2cc'; c.font = '26px sans-serif'; c.fillText('ammo $' + wb.ammoCost, w - 18, h * 0.74);
++      });
++      const strip = new THREE.Mesh(new THREE.BoxGeometry(2.3, 0.43, 0.03), new THREE.MeshLambertMaterial({ map: tex })); strip.position.set(0, -0.48, 0.07); g.add(strip);
++      place(g, wb, 1.9);
++      stations.wallBuys.set(wb.id, g);
++    }
++
++    // ---- perk machines: colour-coded vending cabinet, static emissive sign on top ----
++    const darkMat = new THREE.MeshLambertMaterial({ color: '#23262c' }), steelMat = new THREE.MeshLambertMaterial({ color: '#8b929c' });
++    for (const pm of perkMachines) {
++      const perk = PERKS[pm.perkId]; if (!perk) continue;
++      const g = new THREE.Group(); g.name = 'perk:' + pm.id;
++      const body = new THREE.Mesh(new THREE.BoxGeometry(1.5, 2.3, 0.9), new THREE.MeshLambertMaterial({ color: perk.color })); body.position.y = 1.15; body.castShadow = body.receiveShadow = true; g.add(body);
++      const front = new THREE.Mesh(new THREE.BoxGeometry(1.2, 1.5, 0.06), darkMat); front.position.set(0, 1.25, 0.46); g.add(front);        // glass-front panel
++      for (const y of [0.85, 1.35, 1.85]) { const shelf = new THREE.Mesh(new THREE.BoxGeometry(1.1, 0.05, 0.08), steelMat); shelf.position.set(0, y, 0.5); g.add(shelf); }
++      for (const x of [-0.36, 0, 0.36]) { const bottle = new THREE.Mesh(new THREE.CylinderGeometry(0.09, 0.09, 0.34, 8), new THREE.MeshLambertMaterial({ color: perk.color })); bottle.position.set(x, 1.05, 0.5); g.add(bottle); }
++      const slot = new THREE.Mesh(new THREE.BoxGeometry(0.5, 0.2, 0.06), steelMat); slot.position.set(0, 0.45, 0.47); g.add(slot);
++      const signTex = labelTex(512, 128, (c, w, h) => {
++        c.fillStyle = '#101214'; c.fillRect(0, 0, w, h);
++        c.fillStyle = perk.color; c.font = 'bold 56px sans-serif'; c.textAlign = 'center'; c.textBaseline = 'middle'; c.fillText(perk.name.toUpperCase(), w / 2, h * 0.38);
++        c.fillStyle = '#ffffff'; c.font = '36px sans-serif'; c.fillText('$' + perk.cost, w / 2, h * 0.8);
++      });
++      const sign = new THREE.Mesh(new THREE.BoxGeometry(1.6, 0.5, 0.2), new THREE.MeshLambertMaterial({ color: '#ffffff', emissive: perk.color, emissiveIntensity: 0.55, map: signTex }));
++      sign.position.set(0, 2.55, 0.05); g.add(sign);                                   // static emissive tint (no light, no additive blending)
++      place(g, pm);
++      stations.perkMachines.set(pm.id, g);
++    }
++
++    // ---- Mystery Box: wooden chest at the active spot, a base outline at every other spot ----
++    const wood = new THREE.MeshLambertMaterial({ color: '#7a4a26' }), band = new THREE.MeshLambertMaterial({ color: '#2b2f36' }), gold = new THREE.MeshLambertMaterial({ color: '#d8b04a' });
++    for (const sp of boxSpots) {
++      const chest = new THREE.Group(); chest.name = 'box:' + sp.id;
++      const base = new THREE.Mesh(new THREE.BoxGeometry(1.5, 0.7, 0.9), wood); base.position.y = 0.35; base.castShadow = base.receiveShadow = true; chest.add(base);
++      for (const x of [-0.5, 0.5]) { const b = new THREE.Mesh(new THREE.BoxGeometry(0.12, 0.72, 0.94), band); b.position.set(x, 0.35, 0); chest.add(b); }
++      const lock = new THREE.Mesh(new THREE.BoxGeometry(0.2, 0.22, 0.06), gold); lock.position.set(0, 0.62, 0.47); chest.add(lock);
++      const lid = new THREE.Group(); lid.position.set(0, 0.7, -0.45);                  // hinge on the back edge
++      const top = new THREE.Mesh(new THREE.BoxGeometry(1.5, 0.22, 0.9), wood); top.position.set(0, 0.11, 0.45); top.castShadow = true; lid.add(top);
++      for (const x of [-0.5, 0.5]) { const b = new THREE.Mesh(new THREE.BoxGeometry(0.12, 0.26, 0.94), band); b.position.set(x, 0.11, 0.45); lid.add(b); }
++      chest.add(lid);
++      place(chest, sp);
++      const ob = new THREE.BoxGeometry(1.5, 0.08, 0.9), outline = new THREE.LineSegments(new THREE.EdgesGeometry(ob), lineMat); ob.dispose();   // only the edges are kept
++      outline.position.y = 0.05; const og = new THREE.Group(); og.add(outline); place(og, sp);
++      stations.boxes.set(sp.id, { chest, lid, outline: og });
++    }
++    applyBox(lastBox);
++  }
++  // Show the chest at the active spot (outline everywhere else) and open the lid while it is rolling / ready.
++  function applyBox(b) {
++    if (!b) return;
++    lastBox = { spotId: b.spotId | 0, state: b.state || 'idle' };
++    const open = lastBox.state === 'rolling' || lastBox.state === 'ready';
++    for (const [id, o] of stations.boxes) {
++      const active = id === lastBox.spotId;
++      o.chest.visible = active; o.outline.visible = !active;
++      o.lid.rotation.x = active && open ? -1.25 : 0;
++    }
++  }
++
+   buildArena(mapId);
+   // Show / hide one door and add / remove it from the camera colliders. Nothing is disposed (the arena owns it until setMap).
+   function setDoorOpen(id, open) {
+@@ -214,6 +314,8 @@
+     colliders,
+     doorMeshes,
+     setDoorOpen,
++    stations,
++    updateBox: applyBox,
+     get mapId() { return curId; },
+     // Switch to another map (no-op when it is already built). Everything of the old arena is disposed first.
+     setMap(id) {
+--- a/public/index.html
++++ b/public/index.html
+@@ -53,6 +53,9 @@
+   #vignette.on { opacity: 1; transition: none; }
+ 
+   #bars { position: absolute; left: 50%; bottom: 22px; transform: translateX(-50%); width: min(40vw, 340px); }
++  /* Phase 9C: active perk badges (Zombies). Opaque pills tinted with the perk colour, no glow. */
++  #perks { position: absolute; left: 50%; bottom: 62px; transform: translateX(-50%); display: none; gap: 6px; flex-wrap: wrap; justify-content: center; width: min(40vw, 340px); pointer-events: none; }
++  #perks .perk { padding: 2px 8px; font-size: 11px; font-weight: 700; letter-spacing: .04em; text-transform: uppercase; background: var(--panel); border: 2px solid currentColor; border-radius: 10px; text-shadow: 0 1px 2px #000; }
+   .bar { position: relative; height: 16px; margin-top: 5px; background: rgba(0,0,0,.55); border: 1px solid rgba(255,255,255,.25); border-radius: 2px; overflow: hidden; }
+   .bar > div { height: 100%; transition: width .15s; }
+   .bar > span { position: absolute; inset: 0; text-align: center; font-size: 12px; line-height: 16px; font-weight: 700; text-shadow: 0 1px 2px #000; }
+@@ -261,6 +264,7 @@
+     <div class="bar" id="shwrap"><div id="shbar"></div><span id="shtxt">50</span></div>
+     <div class="bar"><div id="hpbar"></div><span id="hptxt">100</span></div>
+   </div>
++  <div id="perks"></div>
+   <div id="ammo">
+     <div id="wname">Sidearm</div>
+     <div class="num" id="ammonum">12 <small>/ 60</small></div>
+--- a/tests/run-all.mjs
++++ b/tests/run-all.mjs
+@@ -11,6 +11,7 @@
+ //  9. tdm-hud       : Phase 8 TDM HUD in a vm with a fake DOM (team score strip, scoreboard grouping, podium, mode vote, team-tint wiring)
+ // 10. zombies-core  : Phase 9A Zombies foundation on the real server (mode selection, 2-slot loadout, no PvP damage, passive regen, points broadcast, team-wipe round end) + Zombies HUD / first-person camera wiring
+ // 11. zombies-doors : Phase 9B outpost layout rules, door collision / raycast, buyDoor on the real server, relock on reset, client prompt
++// 12. zombies-stations : Phase 9C wall buys + ammo refill, the 3 perks (+ loss on death / round start), Mystery Box roll -> claim -> relocation, client prompts / badges
+ import fs from 'fs'; import os from 'os'; import path from 'path'; import { spawnSync } from 'child_process'; import { fileURLToPath } from 'url';
+ const root = path.join(path.dirname(fileURLToPath(import.meta.url)), '..'), T = path.join(root, 'tests');
+ let bad = 0;
+@@ -68,4 +69,8 @@
+ d = sandbox(['express', 'socket.io'], [['server', 'server'], ['shared', 'shared'], ['public', 'public']]);
+ fs.cpSync(path.join(T, 'zombies-doors.test.mjs'), path.join(d, 'test.mjs'));
+ run('zombies-doors', d, 'test.mjs');
++// 12 (same sandbox shape as suites 10 / 11)
++d = sandbox(['express', 'socket.io'], [['server', 'server'], ['shared', 'shared'], ['public', 'public']]);
++fs.cpSync(path.join(T, 'zombies-stations.test.mjs'), path.join(d, 'test.mjs'));
++run('zombies-stations', d, 'test.mjs');
+ console.log(bad ? `\n${bad} suite(s) FAILED` : '\nALL SUITES PASSED'); process.exit(bad ? 1 : 0);
+--- a/tests/world.test.mjs
++++ b/tests/world.test.mjs
+@@ -60,4 +60,32 @@
+ const gateGeo = gate.mesh.geometry; w3.setMap('compound');
+ ok(w3.doorMeshes.size === 0 && gateGeo.disposed, 'map switch clears the door map and disposes the gates');
+ 
++
++// Phase 9C: station meshes (wall plaques with a weapon silhouette, perk cabinets, Mystery Box chests)
++{
++  const lightsB = lights.size, s4 = new THREE.Scene();
++  const origMat = { name: 'rig material (shared, must never be disposed here)' }, models = [];
++  const weaponModel = (id) => { const g = new THREE.Group(), m = new THREE.Mesh({ dispose() {} }, origMat); g.add(m); models.push([id, m]); return g; };
++  const w4 = buildWorld(s4, 'outpost', { weaponModel }), st = w4.stations;
++  ok(st.wallBuys.size === 5 && st.perkMachines.size === 3 && st.boxes.size === 4, 'outpost: 5 wall plaques, 3 perk cabinets, 4 box spots');
++  ok(w4.colliders.length === expectColliders('outpost') + MAPS.outpost.doors.length, 'stations add no camera colliders');
++  ok(models.length === 5 && models.every(([, m]) => m.material !== origMat && m.material.color === '#15171b') && new Set(models.map(([, m]) => m.material)).size === 1, 'wall-buy rig models are re-skinned with ONE flat dark silhouette material (the shared rig materials are not touched)');
++  ok(lights.size === lightsB + 2, 'stations add no lights (only the 2 base scene lights of the new world)');
++  const emissive = []; arenaOf(s4)[0].traverse((o) => { if (o.material && o.material.emissive) emissive.push(o.material); });
++  ok(emissive.length === 3 && emissive.every((m) => !m.blending && !m.transparent), 'perk signs: 3 static emissive materials, no blending / transparency');
++  const vis = () => [...st.boxes.values()].map((o) => (o.chest.visible ? 'C' : '-') + (o.outline.visible ? 'o' : '-') + (o.lid.rotation.x < 0 ? '^' : '_')).join(' ');
++  ok(vis() === 'C-_ -o_ -o_ -o_', 'spot 0 shows the closed chest, the other spots only their base outline');
++  w4.updateBox({ spotId: 0, state: 'rolling' }); const rolling = vis();
++  w4.updateBox({ spotId: 2, state: 'ready' }); const moved = vis();
++  w4.updateBox({ spotId: 2, state: 'idle' });
++  ok(rolling === 'C-^ -o_ -o_ -o_' && moved === '-o_ -o_ C-^ -o_' && vis() === '-o_ -o_ C-_ -o_', 'updateBox: the chest moves to the active spot, the lid is open while rolling / ready and closed when idle');
++  const before = live.size; w4.setMap('compound'); w4.setMap('outpost'); w4.setMap('compound'); w4.setMap('outpost');
++  ok(live.size === before, `outpost <-> compound switches leave the live resource count unchanged (${live.size} vs ${before})`);
++  ok(vis() === '-o_ -o_ C-_ -o_', 'the last box state is re-applied to a rebuilt arena');
++  w4.setMap('compound');
++  ok(st.wallBuys.size === 0 && st.perkMachines.size === 0 && st.boxes.size === 0 && origMat.disposed !== true, 'switching away clears the station maps; shared materials stay alive');
++  const w5 = buildWorld(new THREE.Scene(), 'outpost'); ok(w5.stations.wallBuys.size === 5, 'buildWorld without opts still builds the plaques (no silhouette)');
++  const w6 = buildWorld(new THREE.Scene(), 'compound'); ok(w6.stations.wallBuys.size + w6.stations.perkMachines.size + w6.stations.boxes.size === 0, 'maps without stations build none');
++}
++
+ console.log(fails ? `\n${fails} WORLD TEST(S) FAILED` : '\nALL WORLD TESTS PASSED'); process.exit(fails ? 1 : 0);
+--- /dev/null
++++ b/tests/zombies-stations.test.mjs
+@@ -0,0 +1,295 @@
++// Phase 9C: wall buys, perk machines and the Mystery Box (Zombies on the Outpost arena).
++//  1. data + layout (PERKS / MYSTERY_BOX constants, station arrays per map, free + reachable spots, mounted on walls)
++//  2. wall buys on the real server (buy, ammo refill, slot replacement, validation)      3. the three perks (+ loss on death and on round start)
++//  4. Mystery Box: roll -> ready -> claim, expiry, ownership, relocation after maxRolls, reset on round start, init / roundStart payloads
++//  5. client: E prompts / sends (main.js region in a vm), perk badge + Speed Cola wiring, SFX, no lights / additive meshes in the station code
++import fs from 'fs'; import vm from 'vm';
++const realNow = Date.now.bind(Date); let off = 0; Date.now = () => realNow() + off;   // fake clock
++process.env.PORT = '0'; process.env.BF_MODE = 'zombies'; process.env.BF_TEST = '1';
++await import('./server/index.js');
++const io = globalThis.__io, T = globalThis.__bfTest;
++const { MAPS, setOpenDoors, getMap } = await import('./shared/map.js');
++const { blocked, C } = await import('./shared/movement.js');
++const { MATCH, PERKS, MYSTERY_BOX, WEAPONS, WEAPON_IDS, ZOMBIES, getStats, reloadTime, newWeaponInstance } = await import('./shared/weapons.js');
++const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
++const adv = async (ms) => { off += ms; await sleep(90); };
++let fails = 0; const ok = (c, m) => { console.log((c ? 'PASS ' : 'FAIL ') + m); if (!c) fails++; };
++const ev = (s, name) => s.log.filter((l) => l[0] === name).map((l) => l[1]);
++const M = MAPS.outpost;
++
++// ---------- 1. data + layout ----------
++ok(JSON.stringify(PERKS) === JSON.stringify({
++  jugg: { id: 'jugg', name: 'Juggernog', cost: 2500, color: '#ef4444', maxHp: 250 },
++  speed: { id: 'speed', name: 'Speed Cola', cost: 3000, color: '#22c55e', reloadMul: 0.5 },
++  mule: { id: 'mule', name: 'Mule Kick', cost: 4000, color: '#eab308', slots: 3 } }), 'PERKS: jugg 2500 / 250 HP, speed 3000 / x0.5 reload, mule 4000 / 3 slots');
++ok(MYSTERY_BOX.cost === 950 && MYSTERY_BOX.rollMs === 3200 && MYSTERY_BOX.claimWindowMs === 8000 && MYSTERY_BOX.movesAfterRolls.join() === '5,9', 'MYSTERY_BOX constants');
++ok(['compound', 'symmetry'].every((id) => ['wallBuys', 'perkMachines', 'boxSpots'].every((k) => Array.isArray(MAPS[id][k]) && MAPS[id][k].length === 0)), 'other maps have empty station arrays');
++ok(M.wallBuys.length === 5 && M.perkMachines.length === 3 && M.boxSpots.length === 4, 'outpost: 5 wall buys, 3 perk machines, 4 box spots');
++ok(M.wallBuys.every((w) => WEAPONS[w.weaponId] && w.cost > 0 && w.ammoCost === w.cost / 2 && [0, 1, 2].includes(w.zone) && ['id', 'x', 'y', 'z', 'yaw', 'weaponId', 'cost', 'ammoCost'].every((k) => k in w)), 'wall buys: valid weapons, ammo = half price, zones 0-2');
++const wb = Object.fromEntries(M.wallBuys.map((w) => [w.weaponId, w]));
++ok(wb.shotgun.cost === 500 && wb.shotgun.ammoCost === 250 && wb.smg.cost === 750 && wb.burst_ar.cost === 1000 && wb.ar.cost === 1250 && wb.auto_shotgun.cost === 1400 && wb.auto_shotgun.ammoCost === 700, 'wall buy prices (shotgun 500/250 ... auto_shotgun 1400/700)');
++ok(M.perkMachines.map((p) => `${p.perkId}:${p.zone}`).join() === 'jugg:1,speed:2,mule:3' && M.perkMachines.every((p) => PERKS[p.perkId]), 'perk machines: jugg in zone 1, speed in zone 2, mule in zone 3');
++ok(M.boxSpots.map((b) => b.id).join() === '0,1,2,3' && M.boxSpots.map((b) => b.zone).join() === '0,1,2,3', '4 box spots, one per zone, ids 0..3 (spot 0 = courtyard)');
++const ids = [...M.wallBuys, ...M.perkMachines].map((s) => s.id); ok(new Set(ids).size === ids.length, 'station ids are unique');
++
++const stand = (st) => [st.x + Math.sin(st.yaw) * 1.6, st.z + Math.cos(st.yaw) * 1.6];
++const all = [...M.wallBuys, ...M.perkMachines, ...M.boxSpots];
++ok(all.every((s) => Math.abs(s.x) < M.BOUNDS && Math.abs(s.z) < M.BOUNDS && s.y === 0), 'every station is inside the arena bounds');
++ok(all.every((s) => { const [x, z] = stand(s); return !blocked(x, z, 0, C.STAND_H, 'outpost'); }), 'the spot 1.6 m in front of every station is free floor');
++ok(M.wallBuys.every((s) => blocked(s.x - Math.sin(s.yaw) * 0.25, s.z - Math.cos(s.yaw) * 0.25, 0, C.STAND_H, 'outpost')), 'wall plaques hang flush on a wall (solid just behind them)');
++const rectOf = (s, w, d) => { const sw = Math.abs(Math.sin(s.yaw)) > 0.5; return { x: s.x, z: s.z, w: sw ? d : w, d: sw ? w : d }; };
++const overlap = (a, b) => Math.abs(a.x - b.x) < (a.w + b.w) / 2 - 0.01 && Math.abs(a.z - b.z) < (a.d + b.d) / 2 - 0.01;
++ok([...M.perkMachines, ...M.boxSpots].every((s) => !M.boxes.some((b) => b.y0 < 2.4 && overlap(rectOf(s, 1.5, 0.9), b)) && !M.ramps.some((r) => overlap(rectOf(s, 1.5, 0.9), r))), 'cabinets and chests (1.5 x 0.9 m) do not intersect any box or ramp');
++{ // every stand-up spot is reachable on foot once all doors are open
++  setOpenDoors(['A', 'B', 'C', 'D']);
++  const free = (x, z) => Math.abs(x) < 75 && Math.abs(z) < 75 && !blocked(x, z, 0, C.STAND_H, 'outpost');
++  const start = [M.spawns[0].x, M.spawns[0].z], seen = new Set([start.join()]), q = [start];
++  while (q.length) { const [x, z] = q.pop(); for (const [dx, dz] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) { const k = `${x + dx},${z + dz}`; if (!seen.has(k) && free(x + dx, z + dz)) { seen.add(k); q.push([x + dx, z + dz]); } } }
++  const reach = (x, z) => [-1, 0, 1].some((dx) => [-1, 0, 1].some((dz) => seen.has(`${Math.round(x) + dx},${Math.round(z) + dz}`)));
++  ok(all.every((s) => reach(...stand(s))), 'all 12 station spots are reachable from the spawn with every door open');
++  setOpenDoors([]);
++}
++
++// ---------- server helpers ----------
++const S = {}; const P = (n) => T.players.get('id' + n);
++const join = async (n) => { S[n] = io.connect('id' + n); S[n].send('join', { name: n }); await sleep(40); };
++const tp = (n, x, z, y = 0) => Object.assign(P(n).state, { x, y, z });          // the server's distance checks read p.state
++const at = (n, st) => tp(n, ...stand(st));
++const far = (n, st) => tp(n, st.x + Math.sin(st.yaw) * 3.6, st.z + Math.cos(st.yaw) * 3.6);
++const send = async (n, e, d) => { S[n].send(e, d); await sleep(40); };
++const setPts = (n, v) => T.addPoints(P(n), v - P(n).points);
++const wipe = async () => { for (const p of T.players.values()) if (!p.dead) T.eliminate(p, p, null, false); await adv(100); };
++const nextRound = async () => { await adv(MATCH.intermissionMs + 500); await sleep(60); };
++const mark = (...ns) => ns.forEach((n) => { S[n].log.length = 0; });
++
++await join('A'); await join('B'); await join('C');
++ok(T.match.mode === 'zombies' && T.match.mapId === 'outpost' && ev(S.A, 'init')[0].box.spotId === 0 && ev(S.A, 'init')[0].box.state === 'idle', 'zombies on outpost; init carries the idle box at spot 0');
++ok(ev(S.A, 'init')[0].perks.length === 0, 'init carries an empty perk list');
++
++// ---------- 2. wall buys ----------
++const W0 = wb.shotgun, W1 = wb.smg;
++at('A', W0); mark('A', 'B');
++setPts('A', 400); await send('A', 'buyWall', { id: W0.id });
++ok(P('A').points === 400 && P('A').weapons[1] === null && ev(S.A, 'toast').includes('Not enough points'), 'wall buy: 400 < 500 is rejected, nothing deducted');
++setPts('A', 500); mark('A', 'B');
++far('A', W0); await send('A', 'buyWall', { id: W0.id });
++ok(P('A').points === 500 && P('A').weapons[1] === null, 'out of reach (3.6 m): rejected');
++at('A', W0); P('A').dead = true; await send('A', 'buyWall', { id: W0.id }); P('A').dead = false;
++ok(P('A').points === 500, 'a downed player cannot buy');
++await send('A', 'buyWall', { id: 'nope' }); S.A.send('buyWall'); S.A.send('buyWall', null); await send('A', 'buyWall', { id: W1.id });
++ok(P('A').points === 500, 'unknown id, empty payload and a far plaque are rejected');
++mark('A', 'B');
++await send('A', 'buyWall', { id: W0.id });
++const a = P('A');
++ok(a.points === 0 && a.weapons[1] && a.weapons[1].id === 'shotgun' && a.weapons[1].rarity === 'common' && a.slot === 1 && a.weapons[0].id === 'pistol', 'purchase: $500 deducted, Common shotgun in the empty slot 2, switched to it, pistol kept');
++const sg = a.weapons[1];
++ok(sg.mag === getStats('shotgun').mag && sg.reserve === WEAPONS.shotgun.reserve, 'the new weapon comes with a full magazine + reserve');
++ok(ev(S.A, 'inv').at(-1).weapons[1].id === 'shotgun' && ev(S.A, 'inv').at(-1).slot === 1 && ev(S.A, 'points').at(-1).points === 0 && ev(S.A, 'scores').length > 0 && ev(S.A, 'toast').some((t) => /shotgun/i.test(t)), 'inv + points + scores + toast are emitted');
++ok(ev(S.B, 'points').some((p) => p.id === 'idA' && p.points === 0) && ev(S.B, 'weapon').some((w) => w.id === 'idA' && w.w === 'shotgun'), 'the others learn the new points and the weapon in hand');
++
++// ammo refill (the same plaque while holding the gun)
++sg.mag = 1; sg.reserve = 3; setPts('A', 200); mark('A');
++await send('A', 'buyWall', { id: W0.id });
++ok(a.points === 200 && sg.mag === 1 && ev(S.A, 'toast').includes('Not enough points'), 'ammo refill: 200 < 250 is rejected');
++setPts('A', 300); mark('A');
++await send('A', 'buyWall', { id: W0.id });
++ok(a.points === 50 && sg.mag === getStats('shotgun').mag && sg.reserve === WEAPONS.shotgun.reserve && a.weapons[1] === sg, 'ammo refill: $250 charged (not 500), mag + reserve back to full, same weapon');
++const inv2 = ev(S.A, 'inv').at(-1);
++ok(inv2.keepState === true && inv2.weapons[1].mag === sg.mag && inv2.weapons[1].reserve === sg.reserve && ev(S.A, 'points').at(-1).points === 50, 'refill emits inv (keepState) + points');
++setPts('A', 300); mark('A');
++await send('A', 'buyWall', { id: W0.id });
++ok(a.points === 300 && ev(S.A, 'toast').includes('Ammo already full'), 'a full gun is not charged for ammo');
++// a held pistol is not buyable but ammo for it is not on any plaque: buying another gun fills slots; with all slots full the weapon in hand is replaced
++setPts('A', 750); at('A', W1); mark('A');
++await send('A', 'buyWall', { id: W1.id });
++ok(a.points === 0 && a.weapons.length === 2 && a.weapons[0].id === 'pistol' && a.weapons[1].id === 'smg' && a.slot === 1, 'both slots full: the SMG replaces the weapon in hand (slot 2), the pistol is untouched');
++
++// ---------- 3. perks ----------
++const [PJ, PS, PM] = ['jugg', 'speed', 'mule'].map((id) => M.perkMachines.find((p) => p.perkId === id));
++at('A', PJ); setPts('A', 2000); mark('A', 'B');
++await send('A', 'buyPerk', { id: PJ.id });
++ok(a.points === 2000 && !a.perks.has('jugg') && ev(S.A, 'toast').includes('Not enough points'), 'Juggernog: 2000 < 2500 is rejected');
++setPts('A', 2600); far('A', PJ); await send('A', 'buyPerk', { id: PJ.id });
++ok(a.points === 2600 && a.perks.size === 0, 'out of reach: rejected');
++at('A', PJ); a.dead = true; await send('A', 'buyPerk', { id: PJ.id }); a.dead = false; await send('A', 'buyPerk', { id: 'nope' }); await send('A', 'buyPerk', { id: M.perkMachines[1].id });
++ok(a.points === 2600 && a.perks.size === 0, 'a downed player / unknown id / a far machine cannot buy');
++a.hp = 40; mark('A', 'B');
++await send('A', 'buyPerk', { id: PJ.id });
++ok(a.points === 100 && a.perks.has('jugg') && a.maxHp === 250 && a.hp === 250, 'Juggernog: $2500 deducted, maxHp 250 and HP filled to 250');
++ok(JSON.stringify(ev(S.A, 'perks').at(-1)) === JSON.stringify({ perks: ['jugg'], maxHp: 250, maxSlots: 2 }) && ev(S.A, 'vitals').at(-1).hp === 250 && ev(S.A, 'inv').length > 0 && ev(S.A, 'points').at(-1).points === 100 && ev(S.A, 'scores').length > 0,
++  'perks { perks, maxHp, maxSlots } + vitals + inv + points + scores are emitted');
++setPts('A', 3000); await send('A', 'buyPerk', { id: PJ.id });
++ok(a.points === 3000 && a.perks.size === 1, 'a perk is bought only once');
++a.hp = 100; a.lastHurtAt = Date.now() - 5000; await adv(1500);
++ok(a.hp > 100 && a.hp <= 250, 'passive regeneration now heals toward the 250 cap');
++
++// Speed Cola: reload takes half as long (server)
++at('A', PS); setPts('A', 3000); await send('A', 'buyPerk', { id: PS.id });
++ok(a.perks.has('speed') && a.points === 0 && a.perks.size === 2 && a.maxHp === 250, 'Speed Cola: $3000 deducted; Juggernog is kept');
++const dur = (n) => { const q = P(n), W = q.weapons[q.slot]; W.mag = 1; q.reloadEnd = 0; q.nextFire = 0; S[n].send('reload'); const d = q.reloadEnd - Date.now(); q.reloadEnd = 0; return d; };
++a.slot = 0; const base = reloadTime(getStats('pistol'), 1) * 1000;
++const speedDur = dur('A'); P('B').slot = 0;
++const plainDur = dur('B');
++ok(Math.abs(plainDur - base) < 5 && Math.abs(speedDur - base * PERKS.speed.reloadMul) < 5, `reload duration: ${plainDur} ms plain, ${speedDur} ms with Speed Cola (x${PERKS.speed.reloadMul})`);
++
++// Mule Kick: 3 slots
++at('A', PM); setPts('A', 4000); mark('A');
++await send('A', 'buyPerk', { id: PM.id });
++ok(a.perks.has('mule') && a.maxSlots === 3 && a.weapons.length === 3 && a.weapons[2] === null && a.points === 0, 'Mule Kick: $4000 deducted, maxSlots 3, a third (empty) weapon slot');
++ok(ev(S.A, 'perks').at(-1).maxSlots === 3 && ev(S.A, 'inv').at(-1).weapons.length === 3 && [...ev(S.A, 'perks').at(-1).perks].sort().join() === 'jugg,mule,speed', 'perks + inv events carry the 3 slots and all three perks');
++at('A', wb.burst_ar); setPts('A', 1000); await send('A', 'buyWall', { id: wb.burst_ar.id });
++ok(a.weapons[2] && a.weapons[2].id === 'burst_ar' && a.weapons[0].id === 'pistol' && a.weapons[1].id === 'smg' && a.slot === 2, 'a wall buy now fills the third slot');
++// the mule slot is usable by B too (own machine purchase is independent)
++ok(P('B').perks.size === 0 && P('B').maxSlots === 2 && P('B').maxHp === 100, 'perks are per player');
++
++// loss on death
++mark('A', 'B');
++T.eliminate(a, a, null, false); await sleep(40);
++ok(a.perks.size === 0 && a.maxHp === 100 && a.maxSlots === 2 && a.weapons.length === 2 && a.slot < 2, 'death: all perks lost, maxHp 100, maxSlots 2, the Mule slot is gone');
++ok(JSON.stringify(ev(S.A, 'perks').at(-1)) === JSON.stringify({ perks: [], maxHp: 100, maxSlots: 2 }) && ev(S.A, 'inv').at(-1).weapons.length === 2, 'death emits an empty perks event + a 2-slot inv');
++ok(a.dead && !T.match.openDoors.size && T.match.phase === 'live', 'the round goes on while B and C are alive');
++await send('A', 'buyPerk', { id: PJ.id }); setPts('A', 9999); await send('A', 'buyPerk', { id: PJ.id });
++ok(!a.perks.has('jugg') && a.points === 9999, 'a downed player cannot buy perks (no respawn in Zombies)');
++
++// ---------- 4. Mystery Box ----------
++const box = T.box, SP = M.boxSpots;
++ok(box.spotId === 0 && box.state === 'idle' && box.maxRolls === 6 && box.rolls === 0 && box.ownerId === null && box.weaponId === null, 'box starts idle at spot 0 (maxRolls 6)');
++const b = P('B'), c = P('C');
++at('B', SP[0]); setPts('B', 900); mark('B', 'C');
++await send('B', 'useBox');
++ok(b.points === 900 && box.state === 'idle' && ev(S.B, 'toast').includes('Not enough points'), 'Mystery Box: 900 < 950 is rejected');
++far('B', SP[0]); setPts('B', 2000); await send('B', 'useBox');
++ok(b.points === 2000 && box.state === 'idle', 'out of reach: rejected');
++at('C', SP[1]); setPts('C', 2000); await send('C', 'useBox');
++ok(c.points === 2000 && box.state === 'idle', 'standing at an inactive spot does nothing');
++at('B', SP[0]); mark('B', 'C');
++await send('B', 'useBox');
++ok(b.points === 1050 && box.state === 'rolling' && box.ownerId === 'idB' && box.readyAt - Date.now() > 3000 && box.readyAt - Date.now() <= MYSTERY_BOX.rollMs && box.weaponId && box.weaponId !== 'pistol' && WEAPON_IDS.includes(box.weaponId),
++  'useBox: $950 deducted, rolling, owner = B, a non-pistol weapon is picked');
++const roll = ev(S.C, 'boxState').at(-1);
++ok(roll && roll.state === 'rolling' && roll.ownerId === 'idB' && roll.spotId === 0 && roll.weaponId === null, 'boxState is broadcast while rolling WITHOUT revealing the weapon');
++at('C', SP[0]); await send('C', 'useBox'); await send('C', 'claimBox'); await send('B', 'claimBox');
++ok(c.points === 2000 && b.points === 1050 && box.state === 'rolling' && b.weapons.every((w) => !w || w.id !== box.weaponId), 'a rolling box cannot be bought again or claimed');
++const picked = box.weaponId;
++await adv(MYSTERY_BOX.rollMs + 200);
++ok(box.state === 'ready' && box.expiresAt > Date.now() && box.expiresAt - Date.now() <= MYSTERY_BOX.claimWindowMs, 'after rollMs the tick moves the box to ready with a claim window');
++const rdy = ev(S.C, 'boxState').at(-1);
++ok(rdy.state === 'ready' && rdy.weaponId === picked && rdy.ownerId === 'idB' && rdy.expiresAt === box.expiresAt, 'boxState ready reveals the weapon + owner + expiry to everybody');
++mark('B', 'C');
++await send('C', 'claimBox');
++ok(box.state === 'ready' && c.weapons.every((w) => !w || w.id !== picked || w.id === 'pistol'), 'only the owner can claim');
++far('B', SP[0]); await send('B', 'claimBox'); at('B', SP[0]);
++ok(box.state === 'ready', 'the owner out of reach cannot claim');
++await send('B', 'claimBox');
++ok(box.state === 'idle' && box.ownerId === null && box.weaponId === null && box.rolls === 1 && box.spotId === 0, 'claim: back to idle, rolls 1, same spot');
++ok(b.weapons.some((w) => w && w.id === picked && w.rarity === 'common') && b.weapons[b.slot].id === picked, 'the Common weapon is in the slots and in hand');
++ok(ev(S.B, 'inv').at(-1).weapons.some((w) => w && w.id === picked) && ev(S.C, 'boxState').at(-1).state === 'idle' && ev(S.C, 'boxState').at(-1).weaponId === null, 'inv for the owner, boxState idle for everybody');
++// a claim with all slots full replaces the weapon in hand
++ok(b.weapons.length === 2 && b.weapons.every(Boolean), 'B now holds 2 guns (all slots full)');
++
++// the weapon pool never contains the pistol
++{ const seen = new Set(); for (let i = 0; i < 60; i++) { b.points = 5000; at('B', SP[0]); box.state = 'idle'; await send('B', 'useBox'); seen.add(box.weaponId); box.state = 'idle'; box.ownerId = null; box.weaponId = null; box.rolls = 1; }
++  ok(seen.size > 5 && !seen.has('pistol') && [...seen].every((w) => WEAPON_IDS.includes(w)), `60 rolls produced ${seen.size} different weapons, never the pistol`); }
++box.state = 'idle'; box.ownerId = null; box.weaponId = null; box.readyAt = box.expiresAt = 0; box.rolls = 1;
++
++// unclaimed -> expires, no refund
++setPts('B', 3000); at('B', SP[0]); mark('B', 'C');
++await send('B', 'useBox'); await adv(MYSTERY_BOX.rollMs + 200);
++ok(box.state === 'ready' && b.points === 2050, 'second roll is ready');
++await adv(MYSTERY_BOX.claimWindowMs + 300);
++ok(box.state === 'idle' && box.ownerId === null && box.weaponId === null && box.rolls === 1 && b.points === 2050, 'unclaimed for 8 s: the box closes (rolls unchanged, no refund)');
++const cl = ev(S.C, 'boxState').at(-1); ok(cl.state === 'idle' && cl.weaponId === null && cl.ownerId === null, 'the expiry is broadcast');
++await send('B', 'claimBox'); ok(box.state === 'idle' && box.rolls === 1, 'claiming after expiry does nothing');
++
++// relocation after maxRolls claimed rolls
++mark('B', 'C'); b.points = 100000;
++const hop = [];
++for (let i = 0; i < 5; i++) {
++  const sp = SP[box.spotId]; at('B', sp);
++  await send('B', 'useBox'); await adv(MYSTERY_BOX.rollMs + 200); await send('B', 'claimBox'); hop.push([box.spotId, box.rolls, box.state]);
++}
++ok(hop.slice(0, 4).every((h, i) => h[0] === 0 && h[1] === i + 2 && h[2] === 'idle'), `rolls 2..5 stay on spot 0 (${hop.map((h) => h[1]).join(',')})`);
++ok(box.spotId !== 0 && box.rolls === 0 && box.state === 'idle' && SP.some((s) => s.id === box.spotId), `the 6th claim moves the box to spot ${box.spotId} and resets rolls`);
++ok(ev(S.C, 'toast').includes('Mystery Box moved!') && ev(S.B, 'toast').includes('Mystery Box moved!') && ev(S.C, 'boxState').at(-1).spotId === box.spotId, '"Mystery Box moved!" toast + boxState with the new spot reach everybody');
++const oldSpot = SP[0], newSpot = SP[box.spotId], pts0 = b.points;
++at('B', oldSpot); await send('B', 'useBox');
++ok(b.points === pts0 && box.state === 'idle', 'the old spot no longer sells boxes');
++at('B', newSpot); await send('B', 'useBox');
++ok(b.points === pts0 - 950 && box.state === 'rolling' && box.spotId === newSpot.id, 'the new spot works');
++await adv(MYSTERY_BOX.rollMs + 200); await send('B', 'claimBox'); ok(box.state === 'idle' && box.rolls === 1, 'and a claim there counts from 1 again');
++// the owner going down or leaving closes a ready box
++at('B', newSpot); await send('B', 'useBox'); await adv(MYSTERY_BOX.rollMs + 200);
++ok(box.state === 'ready', 'ready again'); const bp = b.points;
++io.disconnect('idB'); await adv(200);
++ok(box.state === 'idle' && box.ownerId === null && !T.players.has('idB'), 'the owner leaving closes the box');
++
++// ---------- round start: everything resets ----------
++await join('D'); const d = P('D');
++at('D', PJ); setPts('D', 9000); await send('D', 'buyPerk', { id: PJ.id }); at('D', PM); await send('D', 'buyPerk', { id: PM.id });
++const sp2 = SP[box.spotId]; at('D', sp2); await send('D', 'useBox'); await adv(MYSTERY_BOX.rollMs + 200);
++ok(d.perks.size === 2 && d.maxHp === 250 && d.maxSlots === 3 && box.state === 'ready' && box.spotId !== 0, 'D owns Juggernog + Mule Kick and a ready box at a relocated spot');
++mark('C', 'D');
++S.D.send('adminCmd', { cmd: 'limpan' }); await sleep(40);
++await nextRound();
++const rs = ev(S.D, 'roundStart').at(-1);
++ok(rs && rs.box && rs.box.spotId === 0 && rs.box.state === 'idle' && rs.box.rolls === 0 && rs.box.ownerId === null && rs.box.weaponId === null && box.spotId === 0 && box.state === 'idle' && box.rolls === 0, 'roundStart: the Mystery Box is back at spot 0, idle, rolls 0 (and is in the payload)');
++ok(d.perks.size === 0 && d.maxHp === 100 && d.maxSlots === 2 && d.weapons.length === 2 && d.hp === 100, 'round start clears perks, maxHp 100, 2 slots, full 100 HP');
++ok(JSON.stringify(ev(S.D, 'perks').at(-1)) === JSON.stringify({ perks: [], maxHp: 100, maxSlots: 2 }) && ev(S.D, 'respawn').at(-1).maxHp === 100 && ev(S.D, 'respawn').at(-1).maxSlots === 2, 'the clients are told (perks event + respawn payload)');
++ok(c.points === ZOMBIES.startPoints && d.points === ZOMBIES.startPoints && !c.dead && !a.dead, 'points reset to 500, the downed player is back');
++await join('L');
++ok(ev(S.L, 'init')[0].box.spotId === 0 && ev(S.L, 'init')[0].box.state === 'idle', 'a late joiner gets the box in init');
++// stations only work in Zombies
++await wipe();
++for (const n of ['C', 'D', 'L']) S[n].send('voteMode', { id: 'ffa' });
++await nextRound();
++ok(T.match.mode === 'ffa', 'switched to FFA');
++const cc = P('C'); cc.points = 99999; at('C', W0); const before = JSON.stringify(cc.weapons); await send('C', 'buyWall', { id: W0.id }); await send('C', 'buyPerk', { id: PJ.id }); await send('C', 'useBox'); await send('C', 'claimBox');
++ok(JSON.stringify(cc.weapons) === before && cc.perks.size === 0 && box.state === 'idle', 'wall buys / perks / the box are ignored outside Zombies');
++
++// ---------- 5. client ----------
++const main = fs.readFileSync('./public/js/main.js', 'utf8'), world = fs.readFileSync('./public/js/world.js', 'utf8'), html = fs.readFileSync('./public/index.html', 'utf8');
++const code = main.slice(main.indexOf('let promptTarget'), main.indexOf('function switchTo'));
++const sent = [], el = { style: {}, innerHTML: '' };
++const ctx = { $: () => el, socket: { emit: (e, d) => sent.push([e, d && d.id]) }, me: { x: 0, y: 0, z: 0 }, dead: false, roundLive: () => true, isGg: () => false, isZm: () => true, pts: 5000, mapId: 'outpost', getMap, getOpenDoors: () => [],
++  doorDistance: () => 99, loot: { nearest: () => null }, inv: [newWeaponInstance('pistol'), null], slot: 0, PERKS, MYSTERY_BOX, getStats, myPerks: [], myId: 'me', performance,
++  boxSt: { spotId: 0, state: 'idle', ownerId: null, weaponId: null } };
++ctx.myPoints = () => ctx.pts;
++vm.createContext(ctx); vm.runInContext(code, ctx);
++const prompt = () => { el.innerHTML = ''; vm.runInContext('updatePrompt()', ctx); return el.style.display === 'none' ? '' : el.innerHTML; };
++const go = (st) => { [ctx.me.x, ctx.me.z] = stand(st); };
++const press = () => { sent.length = 0; vm.runInContext('interact()', ctx); return sent.map((s) => s.join(':')).join(); };
++go(W0); const sgName = getStats('shotgun').name;
++ok(prompt().includes(`Buy ${sgName} ($500)`) && !prompt().includes('Refill'), 'wall buy prompt: "Buy <weapon> ($cost)"');
++ok(press() === `buyWall:${W0.id}`, 'E sends buyWall { id }');
++ctx.pts = 400; ok(prompt().includes('color:#ff5a4d'), 'unaffordable prompt is tinted red'); ctx.pts = 5000;
++ctx.inv = [newWeaponInstance('pistol'), newWeaponInstance('shotgun')];
++ok(prompt().includes('Refill Ammo ($250)') && !prompt().includes('Buy'), 'holding the weapon: "Refill Ammo ($ammoCost)"');
++ctx.inv = [newWeaponInstance('pistol'), null];
++go(PJ); ok(prompt().includes('Buy Juggernog ($2500)') && prompt().includes(PERKS.jugg.color) && press() === `buyPerk:${PJ.id}`, 'perk prompt + E sends buyPerk { id }');
++ctx.pts = 2000; ok(prompt().includes('color:#ff5a4d'), 'perk prompt turns red when unaffordable'); ctx.pts = 5000;
++ctx.myPerks = ['jugg']; ok(prompt() === '', 'an owned perk gives no prompt'); ctx.myPerks = [];
++go(SP[0]); ok(prompt().includes('Buy Mystery Box $950') && press() === 'useBox:', 'box prompt "Buy Mystery Box $950" + E sends useBox');
++ctx.boxSt = { spotId: 0, state: 'rolling', ownerId: 'me', weaponId: null }; ok(prompt() === 'Rolling...' && press() === '', 'rolling: "Rolling..." and E does nothing');
++ctx.boxSt = { spotId: 0, state: 'ready', ownerId: 'me', weaponId: 'dmr' }; ok(prompt().includes(`Take ${getStats('dmr').name}`) && press() === 'claimBox:', 'ready (mine): "Take <weapon>" + E sends claimBox');
++ctx.boxSt = { spotId: 0, state: 'ready', ownerId: 'other', weaponId: 'dmr' }; ok(!prompt().includes('Take') && press() === '', 'somebody else\'s ready box cannot be taken');
++ctx.boxSt = { spotId: 2, state: 'idle', ownerId: null, weaponId: null }; ok(prompt() === '', 'no prompt at an inactive spot');
++ctx.boxSt = { spotId: 0, state: 'idle', ownerId: null, weaponId: null };
++ctx.me.x = SP[0].x + 5; ok(prompt() === '', 'no prompt out of reach'); go(W0); ctx.dead = true; ok(prompt() === '', 'no prompt while down'); ctx.dead = false;
++go(W0); ctx.isZm = () => false; ok(prompt() === '', 'no station prompts outside Zombies'); ctx.isZm = () => true;
++
++ok(/const reloadMul = \(\) => \(myPerks\.includes\('speed'\) \? PERKS\.speed\.reloadMul : 1\)/.test(main) && (main.match(/reloadMul\(\)/g) || []).length >= 2, 'client applies the Speed Cola multiplier to its own reload + reload bar');
++ok(/socket\.on\('perks'/.test(main) && /socket\.on\('boxState'/.test(main) && /world\.updateBox\(/.test(main) && (main.match(/setBox\(/g) || []).length >= 3 && /\$\('perks'\)/.test(main) && /id="perks"/.test(html) && /#perks \.perk/.test(html), 'perks / boxState handlers, world.updateBox, #perks badges (HUD + CSS)');
++ok(/SFX\.buy\(\)/.test(main) && (main.match(/SFX\.crate\(\)/g) || []).length >= 2, 'SFX.buy() / SFX.crate() are played');
++{ // badges rendered from the perk list
++  const badges = []; const box = { style: {}, innerHTML: '', appendChild: (x) => badges.push(x) };
++  const fn = main.slice(main.indexOf('function renderPerks'), main.indexOf('function setBox'));
++  const c2 = { $: () => box, PERKS, document: { createElement: () => ({ style: {} }) }, myPerks: ['jugg', 'speed'], maxHp: 100 };
++  vm.createContext(c2); vm.runInContext(fn + '\nrenderPerks();', c2);
++  ok(badges.length === 2 && badges[0].textContent === 'Juggernog' && badges[1].textContent === 'Speed Cola' && box.style.display === 'flex', 'renderPerks: one badge per owned perk, container shown');
++  c2.myPerks = []; vm.runInContext('renderPerks()', c2); ok(box.style.display === 'none', 'no perks: badge row hidden');
++}
++const st = world.slice(world.indexOf('function buildStations'), world.indexOf('// Show the chest at the active spot'));
++ok(st.length > 500 && !/PointLight|SpotLight|DirectionalLight|AdditiveBlending|Sprite|SpriteMaterial|PointsMaterial/.test(st), 'invariant: no lights and no additive / glow meshes in the station meshes');
++ok(/emissive: perk\.color/.test(st) && /updateBox/.test(world) && /outline/.test(st), 'perk sign = static emissive material; chest + base outlines + updateBox');
++
++console.log(fails ? `\n${fails} ZOMBIES STATION TEST(S) FAILED` : '\nALL ZOMBIES STATION TESTS PASSED'); process.exit(fails ? 1 : 0);
