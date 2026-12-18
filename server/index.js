@@ -1066,20 +1066,52 @@ io.on('connection', (socket) => {
       return;
     }
 
+    if (lower === 'pap') {
+      const W = curW(p);
+      if (!W) { socket.emit('toast', 'No weapon in hand'); return; }
+      const st = getStats(W.id, W.rarity, true);
+      W.pap = true; W.mag = st.mag; W.reserve = st.reserve;
+      p.reloadEnd = 0; p.burst = 0; cancelBurst(p);
+      sendInventory(p);
+      socket.emit('toast', `Pack-a-Punched: ${st.name}`);
+      return;
+    }
+
+    if (lower.startsWith('points ')) {
+      const amt = parseInt(raw.slice(7).trim(), 10);
+      if (!Number.isFinite(amt)) { socket.emit('toast', 'Usage: points <amount>'); return; }
+      if (!zm()) { socket.emit('toast', 'Points only exist in Zombies'); return; }
+      addPoints(p, amt);
+      io.emit('scores', scoreboard());
+      socket.emit('toast', `${amt >= 0 ? '+' : ''}${amt} points ($${p.points})`);
+      return;
+    }
+
     if (lower.startsWith('give ')) {
-      const [, weaponId, rarityArg] = raw.split(/\s+/);
-      const rarity = (rarityArg || 'common').toLowerCase();
+      const parts = raw.split(/\s+/).slice(1);
+      const weaponId = parts[0];
       if (!weaponId || !Object.prototype.hasOwnProperty.call(WEAPONS, weaponId.toLowerCase())) {
         socket.emit('toast', `Unknown weapon "${weaponId || ''}"`);
         return;
       }
+      const pap = parts.some((a) => a.toLowerCase() === 'pap');
+      const rarityArg = parts.slice(1).find((a) => a.toLowerCase() !== 'pap');
+      const rarity = (rarityArg || 'common').toLowerCase();
       if (!RARITY_ORDER.includes(rarity)) {
         socket.emit('toast', `Unknown rarity "${rarity}" (${RARITY_ORDER.join('/')})`);
         return;
       }
       const id = weaponId.toLowerCase();
-      spawnLoot({ kind: 'weapon', w: newWeaponInstance(id, rarity) }, p.state.x, p.state.y, p.state.z, DROP_TTL_MS, null);
-      socket.emit('toast', `Spawned ${WEAPONS[id].name} (${rarity})`);
+      const inst = newWeaponInstance(id, rarity, pap);
+      const label = getStats(id, rarity, pap).name;
+      if (zm() || gg()) {
+        p.weapons[p.slot] = inst;
+        p.reloadEnd = 0; p.burst = 0; cancelBurst(p);
+        sendInventory(p);
+      } else {
+        spawnLoot({ kind: 'weapon', w: inst }, p.state.x, p.state.y, p.state.z, DROP_TTL_MS, null);
+      }
+      socket.emit('toast', `Spawned ${label} (${rarity}${pap ? ', PaP' : ''})`);
     }
   });
 
